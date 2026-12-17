@@ -1,8 +1,8 @@
-// 高中小助手 0.9.8 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.0 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '0.9.8';
+const VERSION = '1.0.0';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
@@ -1866,7 +1866,8 @@ function guardCommands(commands,full,turn,toPath,prior = []) {
     return true;
   }
   for (const c of commands) {
-    const a=c.args || [], parts=path(a[0]);
+    if(!c || !Array.isArray(c.args) || !c.args.length){denied.add(hash(['缺少参数',c]));continue}
+    const a=c.args, parts=path(a[0]);
     if ((c.type==='insert' && a.length===3) || (c.type==='delete' && a.length===2)) {
       parts.push(String(a[1]).replace(/^(['"])(.*)\1$/,'$2'));
     }
@@ -1906,6 +1907,243 @@ function derived(data) {
 }
 
 
+// @receipt-start
+// 回执只存在于渲染层。每个候选的结果跟随原消息对象，不写进 MVU。
+function attachReceipts(host,context,same,extra,streaming){
+  const doc=host.document;
+  if(!doc?.head?.append||!doc.querySelector)return;
+  const plates={"busy": "<div class=\"hs-receipt hs-busy\" role=\"status\" style=\"display:flex;align-items:center;justify-content:center;clear:both;width:100%;box-sizing:border-box;min-height:38px;margin:1.1em auto .25em;padding:4px 0;pointer-events:none;user-select:none;color:inherit;font:600 clamp(12px,.86em,16px)/1.6 Songti SC,SimSun,Noto Serif CJK SC,serif;letter-spacing:.12em;white-space:nowrap\"><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span style=\"display:inline-flex;align-items:center;gap:.82em;margin:0 1.05em\"><span aria-hidden=\"true\" class=\"hs-inkpen\" style=\"display:inline-block;width:29px;height:22px;position:relative;color:inherit\"><span style=\"position:absolute;bottom:2px;left:1px;height:1px;width:22px;background:currentColor;opacity:.55;transform-origin:left\" class=\"hs-inkline\"></span><span style=\"position:absolute;bottom:5px;left:15px;transform:rotate(37deg);height:17px;width:5px;border:1px solid currentColor;border-radius:2px 2px 0 0;background:linear-gradient(currentColor 22%,transparent 22% 32%,currentColor 32% 75%,transparent 75%)\" class=\"hs-nib\"><span style=\"position:absolute;top:100%;left:-1px;border-top:5px solid currentColor;border-left:2.5px solid transparent;border-right:2.5px solid transparent\"></span></span></span><span class=\"hs-inklabel\" style=\"opacity:.83\">正在更新个人档案</span></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span></div>", "ok": "<div class=\"hs-receipt hs-ok\" style=\"clear:both;margin:1em auto .25em;width:100%;box-sizing:border-box\"><details class=\"hs-ledger\" style=\"border:0;background:transparent;padding:0;margin:0;color:inherit;box-shadow:none\"><summary style=\"display:flex;align-items:center;justify-content:center;clear:both;width:100%;box-sizing:border-box;min-height:44px;margin:0 auto;padding:4px 0;cursor:pointer;list-style:none;user-select:none;color:inherit;font:600 clamp(12px,.86em,16px)/1.6 Songti SC,SimSun,Noto Serif CJK SC,serif;letter-spacing:.12em;white-space:nowrap\"><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span style=\"display:inline-flex;align-items:center;gap:.82em;margin:0 1.05em\"><svg aria-hidden=\"true\" width=\"25\" height=\"22\" viewBox=\"0 0 28 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"flex:none;overflow:visible\"><path class=\"hs-check\" pathLength=\"100\" d=\"M3 13c2 0 4 4 6 7C14 12 21 5 26 3\" stroke-width=\"2.2\"/></svg><span class=\"hs-inklabel\" style=\"opacity:.83\">个人档案更新完成</span><span aria-hidden=\"true\" class=\"hs-fold\" style=\"width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.7;align-self:center;margin-top:-3px\"></span></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span></summary><section class=\"hs-changes\" style=\"font-size:.88em;line-height:1.7;max-height:16em;overflow:auto;overflow-wrap:anywhere\">请启用配套的在校手册查看本楼变化。</section></details></div>", "bad": "<div class=\"hs-receipt hs-bad\" style=\"clear:both;margin:1em auto .25em;width:100%;box-sizing:border-box\"><details class=\"hs-ledger\" style=\"border:0;background:transparent;padding:0;margin:0;color:inherit;box-shadow:none\"><summary style=\"display:flex;align-items:center;justify-content:center;clear:both;width:100%;box-sizing:border-box;min-height:44px;margin:0 auto;padding:4px 0;cursor:pointer;list-style:none;user-select:none;color:var(--hs-note-red,#b04a3b);font:600 clamp(12px,.86em,16px)/1.6 Songti SC,SimSun,Noto Serif CJK SC,serif;letter-spacing:.12em;white-space:nowrap\"><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span style=\"display:inline-flex;align-items:center;gap:.82em;margin:0 1.05em\"><svg aria-hidden=\"true\" width=\"25\" height=\"22\" viewBox=\"0 0 28 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"flex:none;overflow:visible\"><path d=\"M14 4c1 1 0 8-.6 11m-.4 4.5v.5\" stroke-width=\"2.5\"/></svg><span class=\"hs-inklabel\" style=\"opacity:.83\">个人档案更新异常</span><span aria-hidden=\"true\" class=\"hs-fold\" style=\"width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.7;align-self:center;margin-top:-3px\"></span></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span></summary><section class=\"hs-changes\" style=\"font-size:.88em;line-height:1.7;max-height:16em;overflow:auto;overflow-wrap:anywhere\">请启用配套的在校手册查看本楼变化。</section></details></div>", "record": "<div class=\"hs-receipt hs-record\" style=\"clear:both;margin:1em auto .25em;width:100%;box-sizing:border-box\"><details class=\"hs-ledger\" style=\"border:0;background:transparent;padding:0;margin:0;color:inherit;box-shadow:none\"><summary style=\"display:flex;align-items:center;justify-content:center;clear:both;width:100%;box-sizing:border-box;min-height:44px;margin:0 auto;padding:4px 0;cursor:pointer;list-style:none;user-select:none;color:inherit;font:600 clamp(12px,.86em,16px)/1.6 Songti SC,SimSun,Noto Serif CJK SC,serif;letter-spacing:.12em;white-space:nowrap\"><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span style=\"display:inline-flex;align-items:center;gap:.82em;margin:0 1.05em\"><svg aria-hidden=\"true\" width=\"25\" height=\"22\" viewBox=\"0 0 28 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"flex:none;overflow:visible\"><path d=\"M4 6h20M4 12h20M4 18h13\" stroke-width=\"1.6\"/></svg><span class=\"hs-inklabel\" style=\"opacity:.83\">个人档案更新记录</span><span aria-hidden=\"true\" class=\"hs-fold\" style=\"width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.7;align-self:center;margin-top:-3px\"></span></span><span aria-hidden=\"true\" style=\"width:4px;height:4px;background:currentColor;opacity:.66;transform:rotate(45deg)\"></span><span aria-hidden=\"true\" style=\"height:1px;flex:1 1 48px;min-width:9px;max-width:9em;background:linear-gradient(to right,transparent,currentColor);opacity:.48\"></span></summary><section class=\"hs-changes\" style=\"font-size:.88em;line-height:1.7;max-height:16em;overflow:auto;overflow-wrap:anywhere\">请启用配套的在校手册查看本楼变化。</section></details></div>"};
+  const style=doc.createElement('style');
+  style.textContent="@keyframes hsPenMove{0%{transform:translate(-13px,1px) rotate(33deg)}16%{transform:translate(-10px,-2px) rotate(38deg)}28%{transform:translate(-7px,1px) rotate(32deg)}40%{transform:translate(-4px,-1px) rotate(41deg)}56%{transform:translate(0,1px) rotate(32deg)}74%{transform:translate(5px,0) rotate(38deg)}86%{transform:translate(6px,-3px) rotate(46deg)}100%{transform:translate(-13px,1px) rotate(33deg)}}\n@keyframes hsStroke{0%,100%{transform:scaleX(.07);opacity:.1}75%{transform:scaleX(1);opacity:.8}92%{transform:scaleX(1);opacity:.12}}\n@keyframes hsInking{0%,100%{opacity:.57}50%{opacity:.95}}\n@keyframes hsSign{0%{stroke-dashoffset:100}35%{stroke-dashoffset:69}100%{stroke-dashoffset:0}}\n@keyframes hsAppear{from{opacity:.25;transform:translateY(2px)}to{opacity:.83;transform:none}}\n.hs-receipt.hs-busy .hs-nib{animation:hsPenMove 1.65s ease-in-out infinite}\n.hs-receipt.hs-busy .hs-inkline{animation:hsStroke 1.65s ease-in-out infinite}\n.hs-receipt.hs-busy .hs-inklabel{animation:hsInking 2.5s ease-in-out infinite}\n.hs-receipt.hs-fresh .hs-check{stroke-dasharray:100;stroke-dashoffset:0;animation:hsSign .68s cubic-bezier(.3,.12,.45,.97) both}\n.hs-receipt.hs-fresh .hs-inklabel{animation:hsAppear .45s ease-out both}\n.hs-receipt.hs-muted{display:none!important}\n@media(prefers-reduced-motion:reduce){.hs-receipt *{animation:none!important}}\n\n.hs-receipt .hs-ledger>summary::-webkit-details-marker{display:none}\n.hs-receipt .hs-ledger>summary::before,.hs-receipt .hs-ledger>summary::after{display:none!important}\n.hs-receipt .hs-ledger>summary:hover .hs-inklabel{opacity:1!important}\n.hs-receipt .hs-ledger>summary:focus-visible{outline:1px dotted currentColor;outline-offset:-2px}\n.hs-receipt .hs-fold{transition:transform .18s ease}\n.hs-receipt details[open] .hs-fold{transform:rotate(225deg)!important;margin-top:4px!important}\n.hs-receipt .hs-changes{width:min(95%,31em);margin:0 auto .8em;box-sizing:border-box;padding:.2em .75em .35em;border-top:1px solid #8c8a8466;border-bottom:1px solid #8c8a8466;scrollbar-width:thin;overscroll-behavior:contain;letter-spacing:.035em;font-family:\"Songti SC\",SimSun,serif;font-variant-numeric:tabular-nums}\n.hs-changes .hs-change{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) auto minmax(0,1fr);gap:.42em;align-items:baseline;padding:.47em 0;text-align:left}\n.hs-changes .hs-change+.hs-change{border-top:1px dotted #8886}\n.hs-changes .hs-change span:nth-child(2){text-align:right;opacity:.7}\n.hs-changes .hs-change span:nth-child(3){opacity:.54}\n.hs-changes .hs-change span:last-child{font-weight:700}\n.hs-changes .hs-reason{padding:.58em 0;text-align:left;font-size:.96em;opacity:.89}\n.hs-bad .hs-changes .hs-reason{color:var(--hs-note-red,#bb5949)}\n.hs-receipt .hs-changes span{white-space:pre-wrap;overflow-wrap:anywhere}\n@media(prefers-reduced-motion:reduce){.hs-receipt .hs-fold{transition:none}}\n";
+  doc.head.append(style);
+  const archive=new WeakMap(),checks=new WeakMap();
+  let observer,chatNode,frame=0,watch=0,disposed=false,priorExtra=false,history=true,last=-1;
+  function raw(row){return String(row?.mes||'')}
+  const clean=row=>cleanResponse(raw(row));
+  const signature=row=>String(row.swipe_id??0)+'/'+hash(clean(row));
+  const opened=/<\s*(?:update(?:var[a-z]*)?|variableupdate)\s*>/i;
+  const any=/<\s*(?:update(?:var[a-z]*)?|variableupdate|jsonpatch|analy[sz]e|analysis)\s*>/i;
+  function incomplete(text){
+    const last=text.split(/<\s*\/\s*(?:update(?:var[a-z]*)?|variableupdate)\s*>/i).pop();
+    return opened.test(last)||/<\s*jsonpatch\s*>/i.test(last);
+  }
+  function receipt(row){
+    return archive.get(row)?.get(signature(row));
+  }
+  function put(row,flag,reason=''){
+    if(!row||row.is_user||row.is_system)return;
+    let ledger=archive.get(row);
+    if(!ledger){ledger=new Map();archive.set(row,ledger)}
+    const id=signature(row);
+    if(ledger.get(id)?.flag===flag)return;
+    if(ledger.size>=12)ledger.delete(ledger.keys().next().value);
+    ledger.set(id,{flag,reason,time:Date.now()});
+    schedule();
+  }
+  function assess(vars,commands,text){
+    if(!same()||!vars||!Array.isArray(commands))return;
+    const chat=context().chat,row=chat.at(-1);
+    if(chat.length<2||!row||row.is_user||clean(row)!==cleanResponse(text))return;
+    const body=clean(row), has=any.test(body);
+    const broken=!has||incomplete(body)||!opened.test(body)||
+      (!commands.length&&(!/<\s*jsonpatch\s*>\s*\[\s*\]\s*<\s*\/\s*jsonpatch\s*>/i.test(body)||
+        /<\s*jsonpatch\s*>\s*(?!\s*\[\s*\])/i.test(body)));
+    checks.set(vars,{row,key:signature(row),broken,count:commands.length});
+    if(has||priorExtra)put(row,'busy');
+  }
+  function rejected(vars,commands){
+    const check=checks.get(vars);
+    const skipped=commands?.[Symbol.for('SilentSchool.skipped')];
+    if(check&&skipped){check.skipped=skipped;check.broken=true}
+    // 在高中使用的 ZOD 适配器清空未通过的命令之前读取结果。
+    if(check?.count&&commands?.some(cmd=>{
+      // 同值 replace 对适配器也是无操作，不能只凭命令仍在队列里判错。
+      if(cmd.type!=='set'||!host._?.get)return true;
+      try{
+        const path=String(cmd.args[0]).replace(/^['"]|['"]$/g,'').replace(/^(?:stat_data|status_current_variables?)\./,'');
+        const raw=cmd.args.at(-1);let value=raw;
+        try{value=JSON.parse(raw)}catch{}
+        return !host._.isEqual(host._.get(vars.stat_data,path),value);
+      }catch{return true}
+    })){check.broken=true;check.rejected=true}
+  }
+  function verify(vars,row,denied){
+    const check=checks.get(vars),key=signature(row);
+    if(check&&(check.row!==row||check.key!==key))return;
+    const damaged=denied>0||check?.broken||!any.test(raw(row))||incomplete(raw(row));
+    if(!any.test(raw(row))&&!priorExtra&&!receipt(row))return;
+    const reason=check?.skipped?'已跳过 '+check.skipped+' 项无效更新，请核对路径和字段值。':denied?'有 '+denied+' 条更新被拦截，请核对本楼变化。':check?.rejected?'部分修改未通过变量校验，请检查本轮 MVU 提示。':
+      incomplete(raw(row))?'更新内容没有写完，请检查回复是否中断。':'未识别到完整的更新内容，请检查本轮回复。';
+    put(row,'busy');
+    return success=>{
+      if(!disposed&&same()&&signature(row)===key)put(row,success&&!damaged?'ok':'bad',success?reason:'存档回读未通过，请核对当前楼层及候选。');
+    };
+  }
+    // 仅在展开时读取两个已保存的候选，不解析模型指令或向聊天写入内容。
+  function fields(before,after){
+    const list=[];
+    const safe=x=>{
+      if(x==null||x==='')return '—';
+      if(typeof x==='boolean')return x?'是':'否';
+      if(typeof x!=='string'&&typeof x!=='number')return '—';
+      const s=String(x).trim();
+      if(/[<>]|\b(?:JSONPatch|UpdateVariable)\b|"op"\s*:/i.test(s))return '已隐藏';
+      return s.length>70?s.slice(0,69)+'…':s;
+    };
+    const add=(name,a,b,unit='')=>{
+      if(a===b)return;
+      const format=x=>safe(x)+(typeof x==='number'?unit:'');
+      if(format(a)!==format(b))list.push([safe(name),format(a),format(b)]);
+    };
+    const keysOf=(a,b)=>new Set([...Object.keys(a||{}),...Object.keys(b||{})]);
+    const a=before.玩家,b=after.玩家;
+    for(const k of ['健康','精力','意志','压力','睡眠债'])add(k,a.状态?.[k],b.状态?.[k]);
+    for(const k of ['现金','一卡通','知名度'])add(k,a[k],b[k],k==='知名度'?'':' 元');
+    for(const k of ['姓名','性别','年龄','年级','班级','身份','外貌','背景'])add(k,a[k],b[k]);
+    for(const k of keysOf(a.物品,b.物品)){
+      const x=a.物品?.[k],y=b.物品?.[k];
+      const count=v=>v==null?0:typeof v==='number'?v:v.数量??1;
+      add(k,count(x),count(y));
+      if(x&&y)for(const detail of ['状态','位置'])add(k+' · '+detail,x[detail],y[detail]);
+    }
+    for(const [x,y] of [[a.状态?.特殊状态,b.状态?.特殊状态],[a.特质,b.特质],[a.学业?.成绩,b.学业?.成绩]]){
+      for(const k of keysOf(x,y))add(k,x?.[k],y?.[k]);
+    }
+    for(const id of keysOf(a.社会,b.社会)){
+      for(const k of ['好感','风评效果'])add(id+' · '+k,a.社会?.[id]?.[k],b.社会?.[id]?.[k]);
+    }
+    for(const id of keysOf(before.人物,after.人物)){
+      const x=before.人物[id],y=after.人物[id];
+      const name=y?.姓名||y?.称呼||x?.姓名||x?.称呼||'未署名人物';
+      if(!x||!y)add(name,x?'在册':null,y?'在册':null);
+      if(y)add(name+' · 好感',x?.关系?.玩家?.好感,y?.关系?.玩家?.好感);
+    }
+    for(const k of ['日期','时间','地点','天气','学期'])add(k,before.世界[k],after.世界[k]);
+    return list;
+  }
+  function expand(event){
+    const details=event.target;
+    if(!details?.matches?.('details.hs-ledger'))return;
+    const receiptNode=details.closest('.hs-receipt'),area=details.querySelector('.hs-changes');
+    const message=details.closest('.mes[mesid]');
+    if(!area||!receiptNode||!message||!chatNode?.contains(details))return;
+    area.replaceChildren();
+    if(!details.open||!same())return;
+    const id=Number(message.getAttribute('mesid')),c=context(),row=c.chat[id];
+    const note=text=>{
+      const line=doc.createElement('div');
+      line.className='hs-reason';line.textContent=text;area.append(line);
+    };
+    if(!Number.isInteger(id)||!row||row.is_user||id<1)return note('找不到本楼档案。');
+    const mark=receipt(row);
+    if(receiptNode.classList.contains('hs-bad')){
+      const reason=mark?.reason||(incomplete(raw(row))?'更新内容没有写完，请检查回复是否中断。':'没有核实本次写入，请检查 MVU 运行状态。');
+      note(reason);
+    }
+    try{
+      const stored=r=>r?.variables?.[r.swipe_id??0]?.stat_data;
+      const current=stored(row);
+      let prior;
+      for(let i=id-1;i>=0;i--){
+        const prev=c.chat[i],data=stored(prev);
+        if(valid(data)){prior=data;break}
+        if(prev&&!prev.is_user&&prev.mes)break;
+      }
+      if(!valid(current)||!prior)return note('缺少可对照的楼层存档，无法列出变化。');
+      const db=repository(c.chatMetadata);
+      const rows=fields(openArchive(prior,db),openArchive(current,db));
+      if(!rows.length)return note('本楼没有可显示的档案变化。');
+      const fragment=doc.createDocumentFragment();
+      for(const [key,from,to] of rows){
+        const line=doc.createElement('div');line.className='hs-change';
+        for(const x of [key,from,'→',to]){
+          const item=doc.createElement('span');item.textContent=x;line.append(item);
+        }
+        fragment.append(line);
+      }
+      area.append(fragment);
+    }catch{note('这两楼的档案不完整，暂时无法对照。')}
+  }
+  doc.addEventListener('toggle',expand,true);
+
+  function draw(box,flag,fresh){
+    let all=box.querySelectorAll('.hs-receipt'),node=all[0];
+    for(let i=1;i<all.length;i++)all[i].remove();
+    if(!flag||node?.classList.contains('hs-'+flag))return;
+    const tpl=doc.createElement('template');
+    tpl.innerHTML=plates[flag];
+    const next=tpl.content.firstElementChild;
+    if(fresh)next.classList.add('hs-fresh');
+    if(node)node.replaceWith(next);
+    else{next.classList.add('hs-added');box.append(next)}
+  }
+  function render(){
+    frame=0;
+    if(disposed||!same())return;
+    const c=context(),chat=c.chat,index=chat.length-1,row=chat[index];
+    if(!chatNode||!row||index<1)return;
+    if(index!==last){history=true;last=index}
+    if(history)for(const mark of chatNode.querySelectorAll('.hs-receipt.hs-busy,.hs-receipt.hs-record,.hs-added')){
+      const parent=mark.closest('.mes[mesid]'),id=Number(parent?.getAttribute('mesid'));
+      if(!parent||id===index)continue;
+      if(!archive.has(chat[id])&&!mark.classList.contains('hs-busy'))continue;
+      const saved=chat[id]&&receipt(chat[id]);
+      if(saved&&saved.flag!=='busy')draw(mark.closest('.mes_text')||mark.parentElement,saved.flag,false);
+      else if(mark.classList.contains('hs-busy'))draw(mark.closest('.mes_text')||mark.parentElement,'bad',false);
+    }
+    history=false;
+    if(row.is_user||row.is_system)return;
+    const box=chatNode.querySelector('.mes[mesid="'+index+'"] .mes_text');
+    if(!box)return;
+    const mark=box.querySelector('.hs-receipt'),record=receipt(row);
+    const waiting=extra();
+    if(waiting||streaming()&&!record&&(mark||any.test(raw(row)))){draw(box,'busy',false);return}
+    if(record){
+      const elapsed=Date.now()-record.time;
+      draw(box,record.flag==='busy'&&elapsed>9000?'bad':record.flag,elapsed<1800);return
+    }
+    if(mark?.classList.contains('hs-busy')||incomplete(raw(row)))draw(box,'bad',false);
+    else if(mark?.classList.contains('hs-ok')||mark?.classList.contains('hs-bad')){
+      if(any.test(raw(row)))draw(box,'record',false);
+      else mark.remove();
+    }
+    else if(mark?.classList.contains('hs-added'))mark.remove();
+  }
+  function schedule(){
+    if(!frame&&!disposed)frame=host.requestAnimationFrame(render);
+  }
+  function poll(){
+    if(!same()||disposed)return;
+    const root=doc.querySelector('#chat');
+    if(root!==chatNode){
+      observer?.disconnect();chatNode=root;history=true;
+      if(root){
+        observer=new host.MutationObserver(entries=>{
+          if(entries.some(e=>e.target===root||e.target.closest?.('.mes[mesid]')?.getAttribute('mesid')!==String(last)))history=true;
+          if(entries.some(e=>e.target.closest?.('.mes_text')||e.target===root||
+            [...e.addedNodes].some(n=>n.querySelector?.('.hs-receipt'))))schedule();
+        });
+        observer.observe(root,{childList:true,subtree:true});schedule();
+      }
+    }
+    const waiting=extra();
+    if(waiting){
+      const row=context().chat.at(-1);
+      if(row&&!row.is_user&&!receipt(row))put(row,'busy');
+    }
+    if(waiting||waiting!==priorExtra||chatNode?.querySelector('.hs-busy'))schedule();
+    priorExtra=waiting;
+  }
+  poll();watch=host.setInterval(poll,350);
+  return {assess,rejected,verify,schedule,dispose(){
+    doc.removeEventListener('toggle',expand,true);
+    disposed=true;host.clearInterval(watch);observer?.disconnect();
+    if(frame)host.cancelAnimationFrame(frame);
+    style.remove();
+    chatNode?.querySelectorAll('.hs-added').forEach(n=>n.remove());
+  }};
+}
+// @receipt-end
 // 7. 酒馆适配与状态栏接口。只连接本角色，页面卸载时释放全部监听。
 function install(host,context,api) {
   host.HighSchoolHelper?.dispose?.();
@@ -2000,26 +2238,29 @@ function install(host,context,api) {
     info.请求核对[role]=found.length>1?'存在多份列表':!found.length?'未见列表':found[0]===expected?'一致':'内容不符';
   }
   // MVU 在 BEFORE 事件返回后异步落盘。短时复核同一楼、同一候选，绝不覆盖后续修改。
+  let receipts;
   function verifySaved(context) {
     const c=ctx(), index=c.chat.length-1, message=c.chat[index], data=context?.variables?.stat_data;
     if (!sameCard() || !valid(data) || !message || message.is_user ||
         cleanResponse(message.mes)!==cleanResponse(context.message_content)) return;
     const chat=c.chat, id=keyFor(c), epoch=changes, swipe=message.swipe_id??0;
     const expected=identity(data), body=hash(cleanResponse(message.mes));
+    const acknowledge=receipts?.verify(context.variables,message,info.本轮拦截);
     info.楼层回读='待核对';
     function read(n) {
-      if (!sameCard() || epoch!==changes || ctx().chat!==chat || keyFor(ctx())!==id) return;
+      if (!sameCard() || ctx().chat!==chat || keyFor(ctx())!==id) return;
       const row=chat[index];
+      if(epoch!==changes && (!acknowledge||row!==message||chat.length!==index+1))return;
       if (!row || (row.swipe_id??0)!==swipe || hash(cleanResponse(row.mes))!==body) {
         info.楼层回读='楼层已变动';
         return;
       }
       const stored=row.variables?.[swipe]?.stat_data;
       if (valid(stored) && identity(stored)===expected) {
-        info.楼层回读='一致';
+        info.楼层回读='一致';acknowledge?.(true);
         publish('snapshot');
       } else if (n<3) setTimeout(()=>read(n+1),[60,240,900][n]);
-      else info.楼层回读=valid(stored)?'内容不符':'未见写回';
+      else {info.楼层回读=valid(stored)?'内容不符':'未见写回';acknowledge?.(false)}
     }
     setTimeout(()=>read(0),0);
   }
@@ -2081,6 +2322,7 @@ function install(host,context,api) {
   }
   function before(variables,commands,message) {
     const raw=variables?.stat_data;
+    receipts?.assess(variables,commands,message);
     if (!sameCard() || !valid(raw) || !Array.isArray(commands)) return;
     const c=ctx(), last=c.chat.at(-1);
     const db=repository(c.chatMetadata);
@@ -2160,6 +2402,13 @@ function install(host,context,api) {
         if (name==='MESSAGE_UPDATED' && (inFlight || extra())) return;
         reset();
       });
+    }
+    receipts=attachReceipts(host,ctx,sameCard,extra,()=>inFlight);
+    if(receipts){
+      cleanups.push(receipts.dispose);
+      subscribe('mag_command_parsed_ended_for_zod',receipts.rejected,true);
+      subscribe(e.GENERATION_ENDED || 'generation_ended',receipts.schedule);
+      subscribe(e.GENERATION_STOPPED || 'generation_stopped',receipts.schedule);
     }
     subscribe('mag_command_parsed',before,true);
     subscribe('mag_variable_update_ended',after);
