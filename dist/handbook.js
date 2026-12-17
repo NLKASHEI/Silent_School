@@ -1,8 +1,8 @@
-// 高中小助手 1.0.1 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
@@ -2268,16 +2268,42 @@ function attachReceipts(host,context,same,extra,streaming){
   }
   doc.addEventListener('toggle',expand,true);
 
-  function draw(box,flag,fresh){
-    let all=box.querySelectorAll('.hs-receipt'),node=all[0];
-    for(let i=1;i<all.length;i++)all[i].remove();
-    if(!flag||node?.classList.contains('hs-'+flag))return;
+  // 酒馆净化正则 HTML 时给每个类名前加 custom-。仅接管手册自己的回执。
+  const selector='.hs-receipt,.custom-hs-receipt';
+  function plate(flag){
     const tpl=doc.createElement('template');
     tpl.innerHTML=plates[flag];
-    const next=tpl.content.firstElementChild;
+    return tpl.content.firstElementChild;
+  }
+  function merge(box){
+    const nodes=Array.from(box.querySelectorAll(selector));
+    if(!nodes.length)return null;
+    if(nodes.length===1&&nodes[0].classList.contains('hs-receipt'))return nodes[0];
+    // 已核实的状态优先，保留展开中的面板，避免迟到的正则重绘又添一行。
+    const score=n=>(n.matches('.hs-ok,.hs-bad')?8:n.matches('.hs-busy,.custom-hs-busy')?4:0)
+      +(n.querySelector('details[open]')?2:0)+(n.classList.contains('hs-receipt')?1:0);
+    let keep=nodes.reduce((a,b)=>score(b)>score(a)?b:a);
+    const fromRegex=nodes.some(n=>!n.classList.contains('hs-added'));
+    for(const n of nodes)if(n!==keep)n.remove();
+    if(keep.classList.contains('custom-hs-receipt')){
+      const next=plate(keep.classList.contains('custom-hs-busy')?'busy':'record');
+      const open=keep.querySelector('details[open]');
+      keep.replaceWith(next);keep=next;
+      if(open&&next.querySelector('details'))next.querySelector('details').open=true;
+    }
+    if(fromRegex)keep.classList.remove('hs-added');
+    return keep;
+  }
+  function draw(box,flag,fresh){
+    const node=box.querySelector('.hs-receipt');
+    if(!flag||node?.classList.contains('hs-'+flag))return;
+    const next=plate(flag);
     if(fresh)next.classList.add('hs-fresh');
-    if(node)node.replaceWith(next);
-    else{next.classList.add('hs-added');box.append(next)}
+    if(node){
+      const open=node.querySelector('details[open]');
+      node.replaceWith(next);
+      if(open&&next.querySelector('details'))next.querySelector('details').open=true;
+    }else{next.classList.add('hs-added');box.append(next)}
   }
   function render(){
     frame=0;
@@ -2285,19 +2311,25 @@ function attachReceipts(host,context,same,extra,streaming){
     const c=context(),chat=c.chat,index=chat.length-1,row=chat[index];
     if(!chatNode||!row||index<1)return;
     if(index!==last){history=true;last=index}
-    if(history)for(const mark of chatNode.querySelectorAll('.hs-receipt.hs-busy,.hs-receipt.hs-record,.hs-added')){
-      const parent=mark.closest('.mes[mesid]'),id=Number(parent?.getAttribute('mesid'));
-      if(!parent||id===index)continue;
-      if(!archive.has(chat[id])&&!mark.classList.contains('hs-busy'))continue;
-      const saved=chat[id]&&receipt(chat[id]);
-      if(saved&&saved.flag!=='busy')draw(mark.closest('.mes_text')||mark.parentElement,saved.flag,false);
-      else if(mark.classList.contains('hs-busy'))draw(mark.closest('.mes_text')||mark.parentElement,'bad',false);
+    if(history){
+      const boxes=new Set();
+      for(const mark of chatNode.querySelectorAll(selector)){
+        const container=mark.closest('.mes_text');
+        if(container)boxes.add(container);
+      }
+      for(const container of boxes){
+        const parent=container.closest('.mes[mesid]'),id=Number(parent?.getAttribute('mesid'));
+        if(!parent||id===index||!chat[id]||chat[id].is_user||chat[id].is_system)continue;
+        const mark=merge(container),saved=receipt(chat[id]);
+        if(saved&&saved.flag!=='busy')draw(container,saved.flag,false);
+        else if(mark?.classList.contains('hs-busy'))draw(container,'bad',false);
+      }
     }
     history=false;
     if(row.is_user||row.is_system)return;
     const box=chatNode.querySelector('.mes[mesid="'+index+'"] .mes_text');
     if(!box)return;
-    const mark=box.querySelector('.hs-receipt'),record=receipt(row);
+    const mark=merge(box),record=receipt(row);
     const waiting=extra();
     if(waiting||streaming()&&!record&&(mark||any.test(raw(row)))){draw(box,'busy',false);return}
     if(record){
@@ -2323,7 +2355,7 @@ function attachReceipts(host,context,same,extra,streaming){
         observer=new host.MutationObserver(entries=>{
           if(entries.some(e=>e.target===root||e.target.closest?.('.mes[mesid]')?.getAttribute('mesid')!==String(last)))history=true;
           if(entries.some(e=>e.target.closest?.('.mes_text')||e.target===root||
-            [...e.addedNodes].some(n=>n.querySelector?.('.hs-receipt'))))schedule();
+            [...e.addedNodes].some(n=>n.matches?.(selector)||n.querySelector?.(selector))))schedule();
         });
         observer.observe(root,{childList:true,subtree:true});schedule();
       }
