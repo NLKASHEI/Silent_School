@@ -1,8 +1,8 @@
-// 高中小助手 1.0.4 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.5 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -396,7 +396,7 @@ async function fetchModels(host,em,profile){
 function adaptModel(em,model){
   const gemini=/gemini/i.test(model),ds=!gemini&&/deepseek/i.test(model);
   Object.assign(em,{
-    破限方案:em.破限方案||'使用内置破限',应答格式:ds?'格式化输出(v4兼容)':'聊天消息',随机头部:gemini,
+    破限方案:em.破限方案||'使用内置破限',应答格式:'聊天消息',随机头部:gemini,
     关闭thinking:ds?(em.关闭thinking??true):false,兼容假流式:/假流/.test(model),
     请求方式:'依次请求，失败后重试',请求次数:1,启用自动请求:true,最大回复token数:65535,
     温度:1,频率惩罚:0,存在惩罚:0,top_p:ds ? 0.95 : 1,top_k:0,
