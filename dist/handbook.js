@@ -1,8 +1,8 @@
-// 高中小助手 0.9.7 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 0.9.8 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '0.9.7';
+const VERSION = '0.9.8';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
@@ -1545,30 +1545,41 @@ function enrich(data,view,scene,r,role,opts){
   }
   const changed=(now,before)=>before!=null&&compact(now)!==compact(before);
   const p=view.玩家,s=p.状态||{}, cues=[];
-  const fields=[s.健康<100&&'健康',s.精力<100&&'精力',s.睡眠债&&'睡眠债',
-    s.压力&&s.压力!=='暂无明显压力'&&'压力',s.意志&&s.意志!=='正常'&&'意志',
-    keys(s.特殊状态).length&&'特殊状态'].filter(Boolean);
-  if(fields.length)cues.push(fields.join('、')+'与活动强度、准备程度');
+  // 同一组资料，正文关注可感知的细节，更新端关注实际留下的变化。
+  const cue=(label,story,update)=>cues.push('【'+label+'】'+(role==='更新'?update:story));
+  if(s.健康<100||s.精力<100||s.睡眠债||(s.压力&&s.压力!=='暂无明显压力')||
+    (s.意志&&s.意志!=='正常')||keys(s.特殊状态).length)
+    cue('身心','留意身心状态对动作、反应和注意力的影响。','结合原有负担、活动强度与休息时长，估量消耗和恢复。');
   if(previous&&changed(p.学业?.成绩,previous.玩家.学业?.成绩))
-    cues.push('成绩变化与个人特质、可用资源');
+    cue('学业','成绩起伏会怎样影响身边人的期待和待遇？','区分临场发挥与长期水平，留意评价和机会的变化。');
   if(previous&&['现金','一卡通','物品'].some(k=>changed(p[k],previous.玩家[k])))
-    cues.push('可用财物与现实条件');
-  if(p.知名度||keys(p.社会).length)cues.push('外貌、知名度与群体评价');
+    cue('财物','随身的钱物能派上什么用场？','按实际收支、转交和消耗核对财物去向。');
+  if(p.知名度||keys(p.社会).length)cue('风评','谁认得玩家？亲眼所见和耳闻相符吗？','沿实际接触和消息渠道，判断哪些人的看法有变。');
   const current=r.direct.filter(id=>own(view.人物,id));
-  if(current.some(id=>view.人物[id].关系?.玩家))cues.push('个人态度与既往经历');
+  if(current.some(id=>view.人物[id].关系?.玩家))cue('人际','看交情和场合，谁愿意说多少、帮到哪一步？','结合共同经历，区分一时表态与关系的长久变化。');
   if(keys(view.势力).length){
     const members=new Set(current.flatMap(k=>view.人物[k].所属||[]));
     const group=keys(view.势力).find(k=>members.has(k)&&own(p.社会,k))||
       keys(view.势力).find(k=>members.has(k)||own(p.社会,k))||keys(view.势力)[0];
     const stats=keys(view.势力[group].特殊变量).slice(0,3).join('、');
     const org=group.length<=18?compact(group).slice(1,-1):'组织';
-    cues.push(org+'的'+(stats||'现状')+'与成员立场'+(own(p.社会,group)?'、对玩家的评价':''));
+    const context=org+'的'+(stats||'近况');
+    cue('群体','结合'+context+'，看成员如何权衡集体利益与私交。',
+      '结合'+context+'，判断谁有动机和能力影响他人。');
   }
-  if(keys(view.传闻).length)cues.push('消息来源、流通范围与各人认知');
-  if(minutes!=null&&minutes>0)note('上次结算跨度'+duration(minutes)+'。结合已保存的变化和本轮实际用时考虑后续影响。');
-  if(cues.length)note('结合情境权衡'+cues.join('；')+'。');
-  if(!plot&&minutes>=60)note(minutes>=10080?'结合校历与长期变化梳理各方近况及遗留影响。':
-    wide?'跨日时按先后梳理各方行动、接触条件及遗留影响。':'结合实际可用时间考虑人员往来与消息传递。');
+  if(keys(view.传闻).length)cue('传闻','谁听过哪个版本，又信了几分？','谁有机会听到或转述？说法有无变化？');
+  if(minutes!=null&&minutes>0)note('上次结算跨度'+duration(minutes)+'，本轮从当前时刻接续。');
+  // 提示按整句取舍，给关系和趋势留出空间。
+  if(cues.length){
+    const lines=[], reserve=Math.min(Math.floor(limit/2),(trail.length?90:0)+(plot?40:100));
+    const block=items=>'<情境联动>\n'+items.join('\n')+'\n</情境联动>';
+    for(const line of cues){
+      if(block([...lines,line]).length+1<=room-reserve)lines.push(line);
+    }
+    if(lines.length)note(block(lines));
+  }
+  if(!plot&&minutes>=60)note(minutes>=10080?'对照校历，梳理这段时间里哪些约定、关系和处境已有变化。':
+    wide?'按先后看各方有何接触机会，哪些影响延续至今。':'结合距离和作息，看人能否碰面、消息能传多远。');
   if(!plot){
     const reserve=Math.min(room,Math.min(116,Math.floor(limit/5))+(trail.length?Math.min(92,Math.floor(limit/8)):0));
     room-=reserve;
@@ -1633,13 +1644,17 @@ function enrich(data,view,scene,r,role,opts){
     room+=reserve;
     const focus=[actors.length&&'人物 '+actors.join('、'),pairs.length&&'关系 '+pairs[0],
       groups.length&&'势力 '+compact(groups),clues.length&&'旧事 '+clues[0]].filter(Boolean);
-    if(focus.length&&!note('幕后参考（'+focus.join('，')+'）。按本轮经过的时间、各方认知、动机与行动条件推演，允许维持原状。'))
-      note('幕后资料供推演，各方可维持原状。');
+    if(focus.length&&!note('幕后参考（'+focus.join('，')+'）。各人知道什么、想做什么、本轮来得及做什么？只结算实际变化。'))
+      note('幕后推演以各人所知和可用时间为准。');
   }else{
     // 正文只串联本轮已经可见的双方，不从幕后关系扩展人物名单。
     for(const id of current){
       const other=keys(view.人物[id].关系).find(k=>current.includes(k));
-      if(other){note('留意'+id+'对'+other+'的态度与双方各自的立场。');break}
+      if(other){
+        const label=k=>{const name=view.人物[k].姓名;return name&&name.length<=6?compact(name).slice(1,-1):k};
+        note('留意'+label(id)+'对'+label(other)+'的态度，尤其是当众与私下的分寸。');
+        break;
+      }
     }
   }
   if(trail.length){
