@@ -1,11 +1,12 @@
-// 高中小助手 0.9.6 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 0.9.7 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '0.9.6';
+const VERSION = '0.9.7';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
+const ROTATION='$高中轮值';
 const NOTE = '<高中提示>';
 const MACRO = /<status_current_variable>\s*\{\{高中_变量列表\}\}\s*<\/status_current_variable>|\{\{高中_变量列表\}\}/g;
 const isMap = x => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -1361,7 +1362,7 @@ function rank(data,scene,opts,role='更新') {
     return points(id)+points(x.范围)+points(x.来源)+(ids.some(k => hit(x.内容,人物[k]?.姓名))?35:0)
       +(x.热度>0?x.热度/100/(1+elapsed/7):0);
   },opts.传闻);
-  return {ids,events,past,factions,rumors,due,soon,candidates,calendar};
+  return {ids,direct,events,past,factions,rumors,due,soon,candidates,calendar};
 }
 // 仅在明确期限之后淘汰短期机会，正式事件的结局交给模型。校历关联本身不等于期限。
 function currentPool(plot,world) {
@@ -1418,6 +1419,242 @@ function freeIds(data) {
   const events=available('EVT_',4,候选事件,进行中事件,历史事件);
   return [available('NPC_',2,data.人物),events,available('R',2,data.传闻)].join(' / ');
 }
+// 结算轨迹只读本分支。跳过用户楼的镜像，不让未选中的回复进入趋势。
+// 旧楼的关系按 ID 单独取冷页，避免为三次比较解压整个历史库。
+function settlementTrail(chat,base,db,full) {
+  const trail=[];
+  let end=base.i, parent=base.data;
+  if(chat[end]?.is_user) {
+    const mirror=previousSnapshot(chat,end);
+    if(mirror){
+      // 某些 MVU 配置将解开冷页的快照复制到用户楼，并去掉私有引用。
+      const fingerprint=d=>replayId({...d,[NAME_REF]:undefined,[ROTATION]:undefined},'');
+      try{
+        if(identity(mirror.data)===identity(base.data)||
+          fingerprint(openArchive(mirror.data,db))===fingerprint(full)){
+          end=mirror.i; parent=mirror.data;
+        }
+      }catch{/* 旧冷页缺失时以可用快照为准 */}
+    }
+  }
+  for(let i=end-1;i>=0 && trail.length<3;i--){
+    const row=chat[i];
+    // 酒馆的历史隐藏会给旧回复标 is_system。只读取有效结算数据，隐藏正文不参与召回。
+    if(!row||row.is_user)continue;
+    const d=row.variables?.[row.swipe_id??0]?.stat_data;
+    if(valid(d))trail.push(d);
+  }
+  return {trail,db,parent:full[ROTATION]??parent[ROTATION],nameRef:full[NAME_REF]??parent[NAME_REF]};
+}
+function elapsedMinutes(now,then) {
+  if(!now?.日期||!then?.日期||!now.时间||!then.时间)return null;
+  const clock=w=>Date.parse(w.日期+'T'+w.时间+':00Z');
+  const n=(clock(now)-clock(then))/60000;
+  return Number.isFinite(n)&&n>=0?n:null;
+}
+function duration(n){
+  return (n>=1440?Math.floor(n/1440)+'天':'')+(n%1440>=60?Math.floor(n%1440/60)+'小时':'')+
+    (n%60||!n?n%60+'分钟':'');
+}
+function oldPerson(d,id,db){
+  const ref=d?.[COLD]?.人物?.[id];
+  if(!ref)return d?.人物?.[id];
+  const row=db?.pages?.[ref];
+  return row&&hash(['人物',id,row])===ref?row:undefined;
+}
+
+// 只比较当前视图已有的可见字段。缺失值截断序列，不把缺项补成零。
+function trends(view,trail,db) {
+  const found=[];
+  function track(label,read) {
+    const vals=[read(view)];
+    if(!['boolean','number'].includes(typeof vals[0]))return;
+    for(const d of trail){
+      const v=read(d);
+      if(typeof v!==typeof vals[0])break;
+      vals.unshift(v);
+    }
+    if(vals.length<2 || vals.every(x=>x===vals[0]))return;
+    const display=v=>typeof v==='boolean'?(v?'有':'无'):v;
+    const series=vals.filter((x,i)=>!i||x!==vals[i-1]).map(display);
+    found.push({text:label+series.join('→'),recent:vals.at(-1)!==vals.at(-2),
+      size:Math.max(...vals)-Math.min(...vals)});
+  }
+  for(const k of ['健康','精力','睡眠债'])track(k,d=>d.玩家.状态?.[k]);
+  track('知名度',d=>d.玩家.知名度);
+  for(const [id,row] of entries(view.人物)){
+    if(row.关系?.玩家)track((row.姓名||id)+'对玩家好感',d=>oldPerson(d,id,db)?.关系?.玩家?.好感);
+  }
+  for(const k of keys(view.玩家.社会))track(k+'对玩家好感',d=>d.玩家.社会?.[k]?.好感);
+  for(const [k,g] of entries(view.势力)){
+    track(k+'影响力',d=>d.势力?.[k]?.影响力);
+    for(const stat of keys(g.特殊变量))track(k+stat,d=>d.势力?.[k]?.特殊变量?.[stat]);
+  }
+  for(const id of keys(view.传闻))track(id+'热度',d=>d.传闻?.[id]?.热度);
+  for(const k of derived(view).科目)track(k+'成绩',d=>d.玩家.学业?.成绩?.[k]);
+  return found.sort((a,b)=>b.recent-a.recent||b.size-a.size).map(x=>x.text);
+}
+
+// 轮换回执按已保存的父版本相连，分支共享旧记录。只记实际送入结算的编号。
+// 未轮到的资料随等待次数前移，优先权有界。轮到仅代表可查阅，不赋予剧情结果。
+function rotationOrder(data,db,parent) {
+  const seen=new Map();
+  let link=parent??data[ROTATION], depth=0;
+  const visited=new Set();
+  const windowSize=32+2*(keys(data.人物).length+keys(data.势力).length+
+    Object.values(data.剧情.历史事件).filter(row=>row.伏笔?.length).length);
+  while(link && !visited.has(link) && depth<windowSize){
+    const entry=db?.draws?.[link]?.cycle;
+    if(!entry||!Array.isArray(entry.ids))break;
+    visited.add(link);
+    for(const k of entry.ids)if(!seen.has(k))seen.set(k,depth);
+    link=entry.prev;
+    depth++;
+  }
+  return (kind,ids,weight)=>ids.map(id=>({id,score:(seen.get(kind+id)??depth)+weight(id)-(seen.get(kind+id)===0?12:0)}))
+    .sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id)).map(x=>x.id);
+}
+
+function enrich(data,view,scene,r,role,opts){
+  const plot=role==='正文', {trail=[],db}=scene;
+  const previous=trail[0], minutes=elapsedMinutes(data.世界,previous?.世界||scene.previous);
+  const wide=minutes>=1440;
+  const limit=Math.min(plot?300:800,Math.floor(opts.提示字符/4));
+  let room=limit;
+  const notes=[], ids=[], actors=[], groups=[], clues=[], pairs=[];
+  const note=(s,reserve=0)=>{
+    if(!s||s.length+1>room-reserve)return false;
+    notes.push(s);room-=s.length+1;return true;
+  };
+  // 整字段加入变量区，避免把截断的句子当成事实。已发送的资料只补缺项。
+  function supply(map,id,row,fields,cap,atLeast=[]) {
+    const from=map[id]||{}, out={...from};
+    const bytes=x=>compact({[id]:x}).length+1;
+    const initial=own(map,id)?bytes(from):0;
+    const available=Math.min(room,cap);
+    for(const k of fields) {
+      if(!own(row,k)||own(out,k))continue;
+      const v=row[k];
+      if(v==null || v==='' || (typeof v==='object'&&!keys(v).length))continue;
+      if(bytes({...out,[k]:v})-initial<=available)out[k]=v;
+    }
+    if(!keys(out).length||atLeast.some(k=>!own(out,k)))return false;
+    const cost=bytes(out)-initial;
+    if(cost>available)return false;
+    map[id]=out;room-=cost;return true;
+  }
+  const changed=(now,before)=>before!=null&&compact(now)!==compact(before);
+  const p=view.玩家,s=p.状态||{}, cues=[];
+  const fields=[s.健康<100&&'健康',s.精力<100&&'精力',s.睡眠债&&'睡眠债',
+    s.压力&&s.压力!=='暂无明显压力'&&'压力',s.意志&&s.意志!=='正常'&&'意志',
+    keys(s.特殊状态).length&&'特殊状态'].filter(Boolean);
+  if(fields.length)cues.push(fields.join('、')+'与活动强度、准备程度');
+  if(previous&&changed(p.学业?.成绩,previous.玩家.学业?.成绩))
+    cues.push('成绩变化与个人特质、可用资源');
+  if(previous&&['现金','一卡通','物品'].some(k=>changed(p[k],previous.玩家[k])))
+    cues.push('可用财物与现实条件');
+  if(p.知名度||keys(p.社会).length)cues.push('外貌、知名度与群体评价');
+  const current=r.direct.filter(id=>own(view.人物,id));
+  if(current.some(id=>view.人物[id].关系?.玩家))cues.push('个人态度与既往经历');
+  if(keys(view.势力).length){
+    const members=new Set(current.flatMap(k=>view.人物[k].所属||[]));
+    const group=keys(view.势力).find(k=>members.has(k)&&own(p.社会,k))||
+      keys(view.势力).find(k=>members.has(k)||own(p.社会,k))||keys(view.势力)[0];
+    const stats=keys(view.势力[group].特殊变量).slice(0,3).join('、');
+    const org=group.length<=18?compact(group).slice(1,-1):'组织';
+    cues.push(org+'的'+(stats||'现状')+'与成员立场'+(own(p.社会,group)?'、对玩家的评价':''));
+  }
+  if(keys(view.传闻).length)cues.push('消息来源、流通范围与各人认知');
+  if(minutes!=null&&minutes>0)note('上次结算跨度'+duration(minutes)+'。结合已保存的变化和本轮实际用时考虑后续影响。');
+  if(cues.length)note('结合情境权衡'+cues.join('；')+'。');
+  if(!plot&&minutes>=60)note(minutes>=10080?'结合校历与长期变化梳理各方近况及遗留影响。':
+    wide?'跨日时按先后梳理各方行动、接触条件及遗留影响。':'结合实际可用时间考虑人员往来与消息传递。');
+  if(!plot){
+    const reserve=Math.min(room,Math.min(116,Math.floor(limit/5))+(trail.length?Math.min(92,Math.floor(limit/8)):0));
+    room-=reserve;
+    const order=rotationOrder(data,db,scene.parent);
+    const active=new Set(current), urgent=new Set(), linked=new Set();
+    const changedGroups=new Set(keys(data.势力).filter(k=>changed(data.势力[k],previous?.势力?.[k])));
+    for(const id of [...r.due,...r.soon])for(const k of data.剧情.进行中事件[id]?.涉及||[])urgent.add(k);
+    for(const row of Object.values(data.剧情.进行中事件))for(const k of row.涉及||[])linked.add(k);
+    const near=new Set();
+    for(const id of current)for(const other of keys(data.人物[id].关系))near.add(other);
+    const people=opts.人物?keys(data.人物).filter(id=>!active.has(id)):[];
+    const queue=order('人',people,id=>{
+      const x=data.人物[id];
+      const related=keys(x.关系).some(k=>active.has(k)||changed(data.人物[k]?.状态,oldPerson(previous,k,db)?.状态));
+      return (urgent.has(id)?5:0)+(linked.has(id)||x.牵连?3:0)+
+        (related||near.has(id)||x.所属?.some(k=>changedGroups.has(k))?2:0);
+    });
+    for(const id of queue){
+      const x=data.人物[id];
+      const anchor=['姓名','称呼','身份','外貌'].find(k=>x[k]);
+      if(!anchor||!supply(view.人物,id,x,[anchor,'身份','状态','目标','牵连','所属','欲望','性格'],wide?130:164,[anchor]))continue;
+      actors.push(id); ids.push('人'+id);
+      if(actors.length>=Math.min(opts.人物,wide?2:1))break;
+    }
+    const relatedGroups=new Set([...current,...actors].flatMap(id=>data.人物[id]?.所属||[]));
+    const orgs=order('势',opts.势力?keys(data.势力).filter(k=>!own(view.势力,k)):[],
+      k=>(relatedGroups.has(k)?2:0)+(changedGroups.has(k)?2:0)+(urgent.has(k)?3:0));
+    for(const k of orgs){
+      if(!supply(view.势力,k,data.势力[k],['性质','负责人','现状','目标','特殊变量','影响力','关系','上级'],120))continue;
+      groups.push(k);ids.push('势'+k);break;
+    }
+    const history=data.剧情.历史事件;
+    const archives=order('事',opts.旧事?keys(history).filter(k=>history[k].伏笔?.length&&!own(view.剧情.历史事件,k)):[],
+      k=>history[k].涉及?.some(id=>actors.includes(id)||relatedGroups.has(id)||groups.includes(id))?2:0);
+    for(const id of archives){
+      if(!supply(view.剧情.历史事件,id,history[id],['伏笔','涉及','摘要','知情'],152,['伏笔']))continue;
+      clues.push(id); ids.push('事'+id);break;
+    }
+    // 保留实际关系的方向。可从对方档案找到单向关系，不推断反向好感。
+    if(opts.人物)for(const id of [...actors,...current]){
+      const edges=[];
+      for(const k of keys(data.人物[id].关系))if(k!==id&&own(data.人物,k))edges.push([id,k]);
+      for(const [k,x] of entries(data.人物))if(k!==id&&x.关系?.[id])edges.push([k,id]);
+      edges.sort(([a,b],[c,d])=>Number(!!view.人物[a]?.关系?.[b])-Number(!!view.人物[c]?.关系?.[d]));
+      for(const [a,b] of edges){
+        const peer=a===id?b:a;
+        const rel=data.人物[a].关系[b];
+        const edge=pick(rel,['定位','态度','好感','记忆']);
+        if(compact(edge).length>105)delete edge.记忆;
+        if(!keys(edge).length)continue;
+        const cost=view.人物[a]?.关系?.[b]?0:compact({关系:{[b]:edge}}).length+2;
+        if(cost>room)continue;
+        if(!supply(view.人物,peer,data.人物[peer],['姓名','称呼','身份','所属','状态','外貌'],Math.min(90,room-cost)))continue;
+        if(cost){
+          view.人物[a]={...view.人物[a],关系:{...view.人物[a].关系,[b]:edge}};
+          room-=cost;
+        }
+        pairs.push(a+'→'+b);break;
+      }
+      if(pairs.length)break;
+    }
+    room+=reserve;
+    const focus=[actors.length&&'人物 '+actors.join('、'),pairs.length&&'关系 '+pairs[0],
+      groups.length&&'势力 '+compact(groups),clues.length&&'旧事 '+clues[0]].filter(Boolean);
+    if(focus.length&&!note('幕后参考（'+focus.join('，')+'）。按本轮经过的时间、各方认知、动机与行动条件推演，允许维持原状。'))
+      note('幕后资料供推演，各方可维持原状。');
+  }else{
+    // 正文只串联本轮已经可见的双方，不从幕后关系扩展人物名单。
+    for(const id of current){
+      const other=keys(view.人物[id].关系).find(k=>current.includes(k));
+      if(other){note('留意'+id+'对'+other+'的态度与双方各自的立场。');break}
+    }
+  }
+  if(trail.length){
+    const prefix='近'+trail.length+'次结算变化 ', changes=[];
+    let free=Math.min(150,room)-prefix.length-1;
+    for(const t of trends(view,trail,db)){
+      const safe=compact(t).slice(1,-1);
+      if(safe.length+1<=free){changes.push(safe);free-=safe.length+1;}
+      if(changes.length===5)break;
+    }
+    if(changes.length)note(prefix+changes.join('，'));
+  }
+  return {notes,ids,report:{跨度分钟:minutes,幕后人物:actors,关系:pairs,势力:groups,伏笔:clues,字符:limit-room}};
+}
+
 function selectView(data,scene,turn,role,opts) {
   const plot = role === '正文', extra = role === '更新';
   const r = rank(data,scene,opts,role);
@@ -1487,6 +1724,7 @@ function selectView(data,scene,turn,role,opts) {
     add(view.传闻,k,rumor);
   }
   const due = r.due.filter(id => own(view.剧情.进行中事件,id));
+  const linked=enrich(data,view,scene,r,role,opts);
   const index=peopleIndex(data,view,role,opts);
   const lines = ['人物索引 '+compact(index)];
   if (!plot) lines.push('变量按需节选，沿用原编号。先演绎后建档，路人随事记，重逢先查索引。可用新号 '+freeIds(data)+'。');
@@ -1507,21 +1745,22 @@ function selectView(data,scene,turn,role,opts) {
     lines.push('剧情.候选事件供后续取材，按当前情境自由选用、改写或搁置。');
   if (!plot && keys(view.剧情.候选事件).length>4) lines.push('旧候选超过4条，本轮择要整理。');
   if (!plot) lines.push('候选有变时用一次 replace /剧情/候选事件 提交完整的0～4条，清空用{}。同线合并，已用或失效退出。进行中按原号写当前局面，限80字。');
+  lines.push(...linked.notes);
   const noteTag = extra ? '高中更新提示' : '高中提示';
   const output = '<status_current_variable>\n'+compact(view)+'\n</status_current_variable>\n<'+noteTag+'>\n'
     +lines.join('\n')+'\n</'+noteTag+'>';
-  return {view,output,index,focus:keys(view.人物),due,overBudget:budget<0};
+  return {view,output,index,focus:keys(view.人物),due,linked,overBudget:budget<0};
 }
 
 
 // 6. 回放与写入保护。
 const cleanResponse = msg => String(msg || '').replace(/<StatusPlaceHolderImpl\s*\/>/gi,'').trim();
 function identity(d) {
-  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD,NAME_REF]));
+  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD,NAME_REF,ROTATION]));
 }
 // 冷热迁移、回放时排列顺序可能改变；应按上轮真实内容匹配回执。
 function replayId(full,body) {
-  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻',NAME_REF]);
+  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻',NAME_REF,ROTATION]);
   // 空集合与升级前的旧档使用同一回放记录。
   if (!keys(state.剧情.候选事件).length) {
     state.剧情={...state.剧情};
@@ -1571,6 +1810,16 @@ function guardCommands(commands,full,turn,toPath,prior = []) {
     if (['stat_data','status_current_variables'].includes(arr[0])) arr.shift();
     return arr;
   };
+  // 轮换简档只展示了部分字段。允许更新已读部分和建立新字段，保留未读的原值。
+  function shown(row,record,path) {
+    for(const key of path){
+      if(!own(row,key))return true;
+      if(!own(record,key))return false;
+      row=row[key];record=record[key];
+    }
+    if(!isMap(row))return true;
+    return keys(row).every(key=>own(record,key)&&shown(row[key],record[key],[]));
+  }
   function allowed(parts,op) {
     if (!parts.length || parts.some(k => k.startsWith('$') || ['constructor','prototype','__proto__'].includes(k))) return false;
     if (parts[0] === '人物生成') return false;
@@ -1578,6 +1827,13 @@ function guardCommands(commands,full,turn,toPath,prior = []) {
       return op==='replace';
     if (!turn) return true;
     const [k,id,sub] = parts;
+    const read=turn.settlement;
+    if(read && ['人物','势力'].includes(k) && own(read[k],id) && own(full[k],id)) {
+      const identityUpdate=k==='人物' && op==='put' && parts.length===3 && ['称呼','姓名','身份','状态'].includes(sub);
+      if(!identityUpdate&&!shown(full[k][id],read[k][id],parts.slice(2)))return false;
+    }
+    if(read && k==='剧情' && id==='历史事件' && own(read.剧情.历史事件,sub) &&
+      !shown(full.剧情.历史事件[sub],read.剧情.历史事件[sub],parts.slice(3)))return false;
     if (own(maps,k)) {
       if (!id) return false;
       if (own(maps[k],id) && !turn.exposed[k].has(id)) {
@@ -1782,24 +2038,25 @@ function install(host,context,api) {
       const {base,end,key}=entry;
       const full=openArchive(base.data,repository(c.chatMetadata));
       const body=(update || generation==='continue') ? c.chat.at(-1)?.mes : '';
-      const scene=sceneAt(c.chat,end,base,body);
+      const scene={...sceneAt(c.chat,end,base,body),...settlementTrail(c.chat,base,repository(c.chatMetadata),full)};
       const reuse=current && current.key===key && current.chat===c.chat && current.epoch===changes;
       if (!reuse) {
         const continuing=continuation && continuation.chat===c.chat && continuation.index===end &&
           continuation.swipe===(c.chat[end]?.swipe_id ?? 0);
         const receipt=continuing && repository(c.chatMetadata)?.draws[replayId(full,continuation.body)];
-        const usable=update ? {} : candidates(c,full,continuing);
-        current={key,chat:c.chat,epoch:changes,draw:usable,focus:[],base:identity(base.data),end,
+        const usable=update ? {} : candidates(c,{...full,[NAME_REF]:scene.nameRef},continuing);
+        current={key,chat:c.chat,epoch:changes,parent:scene.parent,draw:usable,focus:[],base:identity(base.data),end,
           continuing:!!continuing,denied:receipt?.denied};
       }
       const result=selectView(full,scene,current.draw,role,opts);
       (current.expected??={})[role]=hash(compact(result.view));
       info.请求核对[role]='待核对';
+      if(role!=='正文'){current.cycle=result.linked.ids;current.settlement=result.view;}
       rememberView(current,result.view);
       if (!current.indexed) current.indexed=new Set();
       for (const id of keys(result.index)) current.indexed.add(id);
       current.focus=[...new Set([...result.focus,...current.focus])];
-      info.最近注入={模式:role,字符:result.output.length,人物:result.focus,到期:result.due,
+      info.最近注入={模式:role,联动:result.linked.report,字符:result.output.length,人物:result.focus,到期:result.due,
         候选事件:keys(result.view.剧情.候选事件),临近:scheduled(result.view.剧情.进行中事件,full.世界).soon,旧事:keys(result.view.剧情.历史事件),超出软预算:result.overBudget};
       return result.output;
     } catch {
@@ -1830,7 +2087,7 @@ function install(host,context,api) {
     // 老档在首次写入时补齐集合。保持用于分支与回放比对的原始快照不变。
     if (!own(full.剧情,'候选事件')) full={...full,剧情:{...full.剧情,候选事件:{}}};
     variables.stat_data=full;
-    const denied=guardCommands(commands,full,memo?null:turn,api.toPath,memo?.denied ?? turn?.denied);
+    const denied=guardCommands(commands,full,memo?.denied?null:turn,api.toPath,memo?.denied ?? turn?.denied);
     if(live) info.本轮拦截=denied.length;
     working.set(variables,{meta:c.chatMetadata,chat:c.chat,chatId:keyFor(c),epoch:changes,swipe:last?.swipe_id ?? 0,
       rumors:full.传闻,turn,reply,body,live,denied,focus:memo?.focus || turn?.focus || [],db});
@@ -1853,8 +2110,13 @@ function install(host,context,api) {
       const save=live && !!work.turn;
       const db=save ? repository(work.meta,true) : work.db;
       if (save && db && !own(db.draws,work.reply)) {
-        if (work.denied.length) db.draws[work.reply]=copy({focus:work.focus,denied:work.denied});
+        const ids=work.turn.cycle;
+        const receipt={};
+        if(work.denied.length)Object.assign(receipt,copy({focus:work.focus,denied:work.denied}));
+        if(ids?.length)receipt.cycle={prev:work.turn.parent||full[ROTATION]||'',ids:[...ids]};
+        if(keys(receipt).length)db.draws[work.reply]=receipt;
       }
+      if(db?.draws?.[work.reply]?.cycle)full[ROTATION]=work.reply;
       // 只以校验结束后的实际姓名为准。回放不创建新页，取消生成不消耗候选。
       if(db?.names&&opts.素材){
         const names=savedRoster(db,full,opts,live,work.turn?.draw?.ref ?? full[NAME_REF]);
