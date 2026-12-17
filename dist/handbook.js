@@ -1,8 +1,8 @@
-// 高中小助手 0.9.1 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 0.9.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '0.9.1';
+const VERSION = '0.9.2';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NOTE = '<高中提示>';
@@ -2475,6 +2475,10 @@ function handbookUI(host,frame,document,context) {
     if(blockClick&&e.detail){e.preventDefault();e.stopImmediatePropagation()}
     blockClick=false;
   },true);
+  // 某些移动浏览器在拖拽后的首次轻触只发送指针事件，抑制随后的合成点击。
+  fold.addEventListener('touchend',e=>{
+    if(blockClick&&e.cancelable)e.preventDefault();
+  },{passive:false});
   for(const target of [handle,fold]){
     target.addEventListener('pointerdown',e=>{
       blockClick=false;
@@ -2494,7 +2498,12 @@ function handbookUI(host,frame,document,context) {
       if(!grab||grab.id!==e.pointerId)return;
       const drag=grab.drag;
       grab=null;bar.classList.remove('dragging');
-      if(!drag)return;
+      if(!drag){
+        if(target===fold&&e.type==='pointerup'&&e.pointerType==='touch'){
+          fold.click();blockClick=true;
+        }
+        return;
+      }
       blockClick=target===fold;
       if(collapsed){
         const b=bounds(),w=parseFloat(win.style.width);
