@@ -1,8 +1,8 @@
-// 高中小助手 1.0.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.3 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
@@ -2110,7 +2110,7 @@ function derived(data) {
 
 
 // @receipt-start
-// 回执只存在于渲染层。每个候选的结果跟随原消息对象，不写进 MVU。
+// 回执仅保留在本次聊天的内存里。额外模型写回和刷新可能替换消息对象。
 function attachReceipts(host,context,same,extra,streaming){
   const doc=host.document;
   if(!doc?.head?.append||!doc.querySelector)return;
@@ -2122,24 +2122,35 @@ function attachReceipts(host,context,same,extra,streaming){
   let observer,chatNode,frame=0,watch=0,disposed=false,priorExtra=false,history=true,last=-1;
   function raw(row){return String(row?.mes||'')}
   const clean=row=>cleanResponse(raw(row));
-  const signature=row=>String(row.swipe_id??0)+'/'+hash(clean(row));
+  const signature=row=>String(row.swipe_id??0)+'/'+String(row.send_date??'')+'/'+hash(clean(row));
+  function book(c){
+    const scope=c.chatId??c.getCurrentChatId?.();
+    let state=archive.get(c.chat);
+    if(!state||state.scope!==scope){
+      state={scope,entries:new Map()};
+      archive.set(c.chat,state);
+    }
+    return state.entries;
+  }
   const opened=/<\s*(?:update(?:var[a-z]*)?|variableupdate)\s*>/i;
   const any=/<\s*(?:update(?:var[a-z]*)?|variableupdate|jsonpatch|analy[sz]e|analysis)\s*>/i;
   function incomplete(text){
     const last=text.split(/<\s*\/\s*(?:update(?:var[a-z]*)?|variableupdate)\s*>/i).pop();
     return opened.test(last)||/<\s*jsonpatch\s*>/i.test(last);
   }
-  function receipt(row){
-    return archive.get(row)?.get(signature(row));
+  function receipt(row,index){
+    const c=context(),floor=index??c.chat.length-1;
+    return book(c).get(floor+'/'+signature(row));
   }
-  function put(row,flag,reason=''){
+  function put(row,flag,reason='',index){
     if(!row||row.is_user||row.is_system)return;
-    let ledger=archive.get(row);
-    if(!ledger){ledger=new Map();archive.set(row,ledger)}
-    const id=signature(row);
+    const c=context(),floor=index??c.chat.length-1;
+    const ledger=book(c),id=floor+'/'+signature(row);
     if(ledger.get(id)?.flag===flag)return;
-    if(ledger.size>=12)ledger.delete(ledger.keys().next().value);
+    ledger.delete(id);
+    if(ledger.size>=96)ledger.delete(ledger.keys().next().value);
     ledger.set(id,{flag,reason,time:Date.now()});
+    if(floor!==c.chat.length-1)history=true;
     schedule();
   }
   function assess(vars,commands,text){
@@ -2150,7 +2161,7 @@ function attachReceipts(host,context,same,extra,streaming){
     const broken=!has||incomplete(body)||!opened.test(body)||
       (!commands.length&&(!/<\s*jsonpatch\s*>\s*\[\s*\]\s*<\s*\/\s*jsonpatch\s*>/i.test(body)||
         /<\s*jsonpatch\s*>\s*(?!\s*\[\s*\])/i.test(body)));
-    checks.set(vars,{row,key:signature(row),broken,count:commands.length});
+    checks.set(vars,{chat,floor:chat.length-1,key:signature(row),broken,count:commands.length});
     if(has||priorExtra)put(row,'busy');
   }
   function rejected(vars,commands){
@@ -2169,16 +2180,20 @@ function attachReceipts(host,context,same,extra,streaming){
       }catch{return true}
     })){check.broken=true;check.rejected=true}
   }
-  function verify(vars,row,denied){
+  function verify(vars,row,denied,index=context().chat.length-1){
     const check=checks.get(vars),key=signature(row);
-    if(check&&(check.row!==row||check.key!==key))return;
+    const c=context(),ledger=book(c);
+    if(check&&(check.chat!==c.chat||check.floor!==index||check.key!==key))return;
     const damaged=denied>0||check?.broken||!any.test(raw(row))||incomplete(raw(row));
-    if(!any.test(raw(row))&&!priorExtra&&!receipt(row))return;
+    if(!any.test(raw(row))&&!priorExtra&&!receipt(row,index))return;
     const reason=check?.skipped?'已跳过 '+check.skipped+' 项无效更新，请核对路径和字段值。':denied?'有 '+denied+' 条更新被拦截，请核对本楼变化。':check?.rejected?'部分修改未通过变量校验，请检查本轮 MVU 提示。':
       incomplete(raw(row))?'更新内容没有写完，请检查回复是否中断。':'未识别到完整的更新内容，请检查本轮回复。';
-    put(row,'busy');
+    put(row,'busy','',index);
+    const pending=ledger.get(index+'/'+key);
     return success=>{
-      if(!disposed&&same()&&signature(row)===key)put(row,success&&!damaged?'ok':'bad',success?reason:'存档回读未通过，请核对当前楼层及候选。');
+      if(disposed||!same()||book(context())!==ledger||ledger.get(index+'/'+key)!==pending)return;
+      const now=context().chat[index];
+      if(now&&signature(now)===key)put(now,success&&!damaged?'ok':'bad',success?reason:'存档回读未通过，请核对当前楼层及候选。',index);
     };
   }
     // 仅在展开时读取两个已保存的候选，不解析模型指令或向聊天写入内容。
@@ -2237,7 +2252,7 @@ function attachReceipts(host,context,same,extra,streaming){
       line.className='hs-reason';line.textContent=text;area.append(line);
     };
     if(!Number.isInteger(id)||!row||row.is_user||id<1)return note('找不到本楼档案。');
-    const mark=receipt(row);
+    const mark=receipt(row,id);
     if(receiptNode.classList.contains('hs-bad')){
       const reason=mark?.reason||(incomplete(raw(row))?'更新内容没有写完，请检查回复是否中断。':'没有核实本次写入，请检查 MVU 运行状态。');
       note(reason);
@@ -2320,7 +2335,7 @@ function attachReceipts(host,context,same,extra,streaming){
       for(const container of boxes){
         const parent=container.closest('.mes[mesid]'),id=Number(parent?.getAttribute('mesid'));
         if(!parent||id===index||!chat[id]||chat[id].is_user||chat[id].is_system)continue;
-        const mark=merge(container),saved=receipt(chat[id]);
+        const mark=merge(container),saved=receipt(chat[id],id);
         if(saved&&saved.flag!=='busy')draw(container,saved.flag,false);
         else if(mark?.classList.contains('hs-busy'))draw(container,'bad',false);
       }
@@ -2475,18 +2490,21 @@ function install(host,context,api) {
   // MVU 在 BEFORE 事件返回后异步落盘。短时复核同一楼、同一候选，绝不覆盖后续修改。
   let receipts;
   function verifySaved(context) {
-    const c=ctx(), index=c.chat.length-1, message=c.chat[index], data=context?.variables?.stat_data;
+    const c=ctx(), target=context?.message_id, candidate=context?.swipe_id;
+    const index=Number.isInteger(target)&&target>=0?target:c.chat.length-1;
+    const message=c.chat[index], data=context?.variables?.stat_data;
+    if(candidate!=null&&Number(candidate)!==(message?.swipe_id??0))return;
     if (!sameCard() || !valid(data) || !message || message.is_user ||
         cleanResponse(message.mes)!==cleanResponse(context.message_content)) return;
-    const chat=c.chat, id=keyFor(c), epoch=changes, swipe=message.swipe_id??0;
+    const chat=c.chat, id=keyFor(c), epoch=changes, swipe=message.swipe_id??0, stamp=message.send_date;
     const expected=identity(data), body=hash(cleanResponse(message.mes));
-    const acknowledge=receipts?.verify(context.variables,message,info.本轮拦截);
+    const acknowledge=receipts?.verify(context.variables,message,info.本轮拦截,index);
     info.楼层回读='待核对';
     function read(n) {
       if (!sameCard() || ctx().chat!==chat || keyFor(ctx())!==id) return;
       const row=chat[index];
-      if(epoch!==changes && (!acknowledge||row!==message||chat.length!==index+1))return;
-      if (!row || (row.swipe_id??0)!==swipe || hash(cleanResponse(row.mes))!==body) {
+      if(epoch!==changes && !acknowledge)return;
+      if (!row || row.send_date!==stamp || (row.swipe_id??0)!==swipe || hash(cleanResponse(row.mes))!==body) {
         info.楼层回读='楼层已变动';
         return;
       }
@@ -2494,7 +2512,7 @@ function install(host,context,api) {
       if (valid(stored) && identity(stored)===expected) {
         info.楼层回读='一致';acknowledge?.(true);
         publish('snapshot');
-      } else if (n<3) setTimeout(()=>read(n+1),[60,240,900][n]);
+      } else if (n<6) setTimeout(()=>read(n+1),[60,180,360,650,1200,1800][n]);
       else {info.楼层回读=valid(stored)?'内容不符':'未见写回';acknowledge?.(false)}
     }
     setTimeout(()=>read(0),0);
