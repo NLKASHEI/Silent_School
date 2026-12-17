@@ -1,10 +1,11 @@
-// 高中小助手 0.9.5 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 0.9.6 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '0.9.5';
+const VERSION = '0.9.6';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
+const NAME_REF='$高中点名表';
 const NOTE = '<高中提示>';
 const MACRO = /<status_current_variable>\s*\{\{高中_变量列表\}\}\s*<\/status_current_variable>|\{\{高中_变量列表\}\}/g;
 const isMap = x => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -1067,7 +1068,7 @@ function chooseName(data,person,history,random=Math.random,region='') {
   return {};
 }
 
-// 3b. 一行候选，性格独立于姓名和性别抽取，身份由正文决定。
+// 3b. 候选只靠已保存姓名核销。未使用的姓名、性别、性格及顺序原样保留。
 const temperaments=splitWords(`
   慢热 爽快 温和 内敛 外向 安静 热情 坦率 稳重 随和 活泼 害羞
   清冷 健谈 沉着 随性 直率 急性子 慢性子 敏锐 腼腆 洒脱 谨慎 大方
@@ -1084,27 +1085,81 @@ const temperaments=splitWords(`
   嘴硬心软 外冷内热 外热内冷 胆小又好奇 人越多话越少 越紧张话越多 对熟人话多 看着随和其实很犟 好哄又爱生气 心里有数嘴上装傻 平时懒散遇事靠谱 怕丢脸又爱逞能
   喜欢暗暗较劲 怕欠人情 不爱解释 很吃夸奖 不爱服软 容易迁怒 容易被带着走 看人脸色行事 遇事先怪自己 爱替人做主 嘴上没把门 心里藏不住事
 `);
-function roster(data,opts,random) {
-  const count=opts.素材*3;
-  if (!count) return '';
-  const history=nameContext(data), examples=[];
-  const traits=sample(temperaments,count,random);
-  const sexes=sample(['男','女'],2,random);
+function refillRoster(data,opts,old,count,random) {
+  const history=nameContext(data);
+  const kept=old.slice();
+  const traits=new Set();
   for (let i=0;i<count;i++) {
-    const 年龄=random()<0.5?16:18+Math.floor(random()*39);
-    const {姓名候选,性别}=chooseName(data,{年龄,性别:sexes[i]},history,random,opts.姓氏地域);
-    if (姓名候选) examples.push(姓名候选[0]+'（'+性别+'，'+traits[i]+'）');
+    const row=kept[i];
+    if (row && history.used.has(row[0])) kept[i]=null;
   }
-  return examples.length?'在必要时安排NPC出场，名字性格示例参考可如下方：\n'+examples.join('、'):'';
+  const missing=[];
+  for (let i=0;i<count;i++) {
+    const row=kept[i];
+    if (!row) { missing.push(i);continue; }
+    history.add(row[0],false);
+    traits.add(row[2]);
+  }
+  if (!missing.length)return kept;
+  const pool=temperaments.filter(t=>!traits.has(t));
+  const sexes=new Set(kept.filter(Boolean).map(r=>r[1]));
+  for (const i of missing) {
+    const sex=sexes.size===1?(sexes.has('男')?'女':'男'):random()<0.5?'女':'男';
+    const 年龄=random()<0.5?16:18+Math.floor(random()*39);
+    for(let attempt=0;attempt<8;attempt++){
+      const name=chooseName(data,{年龄,性别:sex},history,random,opts.姓氏地域).姓名候选?.[0];
+      if(!name)continue;
+      kept[i]=[name,sex,pool.splice(Math.floor(random()*pool.length),1)[0]];
+      sexes.add(sex);
+      break;
+    }
+  }
+  return kept;
+}
+function rosterText(list,opts){
+  const shown=list.slice(0,opts.素材*3).filter(Boolean);
+  return shown.length?'在必要时安排NPC出场，名字性格示例参考可如下方：\n'+
+    shown.map(([name,sex,trait])=>name+'（'+sex+'，'+trait+'）').join('、'):'';
+}
+function draw(data,opts,random=Math.random) {
+  return {roster:rosterText(refillRoster(data,opts,[],opts.素材*3,random),opts)};
 }
 
-function sample(arr,n,random) {
-  const pool = [...arr], out = [];
-  while (pool.length && out.length < n) out.push(pool.splice(Math.floor(random()*pool.length),1)[0]);
-  return out;
-}
-function draw(data,opts,random = Math.random) {
-  return {roster:roster(data,opts,random)};
+// 每个聊天只存一份首批名单。后续仅追加新候选和九个位置的索引，旧楼/重抽共享未变的位置。
+// 版本号仅在发生过补位的分支内写入私有字段，不进入变量列表或正文。
+function savedRoster(db,data,opts,write,ref=data[NAME_REF]){
+  if (!db||!opts.素材)return null;
+  let book=db.names,changed=false;
+  if (!book) {
+    if(!write)return null;
+    const rows=refillRoster(data,opts,[],9,Math.random);
+    if(rows.filter(Boolean).length!==9)return null;
+    db.names=book={rows,pages:{}};
+    changed=true;
+  }
+  const validRow=row=>Array.isArray(row)&&row.length===3&&row.every(t=>typeof t==='string'&&t.length>0&&t.length<=32&&!/[<>{}\r\n]/.test(t));
+  if(!Array.isArray(book.rows)||!isMap(book.pages))return null;
+  if(!own(book.pages,ref))ref='';
+  let slots=ref?book.pages[ref]:[0,1,2,3,4,5,6,7,8];
+  const used=new Set([data.玩家?.姓名,...Object.values(data.人物||{}).map(x=>x.姓名)].filter(Boolean));
+  // 回放命中同一补位时复用原结果；另一分支若恰好占用了补入的新名，再补对应空格。
+  for(let step=0;step<=used.size;step++){
+    if(!Array.isArray(slots)||slots.length!==9||!slots.every(i=>Number.isInteger(i)&&validRow(book.rows[i])))return null;
+    const list=slots.map(i=>book.rows[i]);
+    const consumed=slots.filter(i=>used.has(book.rows[i][0]));
+    if(!consumed.length)return {ref,roster:rosterText(list,opts),changed};
+    const key=hash([ref,consumed]);
+    if(!own(book.pages,key)){
+      if(!write)return null;
+      const fresh=refillRoster(data,opts,list,9,Math.random);
+      if(fresh.some(x=>!x))return null;
+      book.pages[key]=fresh.map((row,i)=>row===list[i]?slots[i]:book.rows.push(row)-1);
+      changed=true;
+    }
+    ref=key;
+    slots=book.pages[ref];
+  }
+  return null;
 }
 
 // 4. 冷存。不可变记录跟随聊天元数据。每个 swipe 的 stat_data 单独保存版本引用。
@@ -1462,11 +1517,11 @@ function selectView(data,scene,turn,role,opts) {
 // 6. 回放与写入保护。
 const cleanResponse = msg => String(msg || '').replace(/<StatusPlaceHolderImpl\s*\/>/gi,'').trim();
 function identity(d) {
-  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD]));
+  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD,NAME_REF]));
 }
 // 冷热迁移、回放时排列顺序可能改变；应按上轮真实内容匹配回执。
 function replayId(full,body) {
-  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻']);
+  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻',NAME_REF]);
   // 空集合与升级前的旧档使用同一回放记录。
   if (!keys(state.剧情.候选事件).length) {
     state.剧情={...state.剧情};
@@ -1584,6 +1639,33 @@ function derived(data) {
 function install(host,context,api) {
   host.HighSchoolHelper?.dispose?.();
   const listeners = new Set(), cleanups = [], working = new WeakMap();
+  // 无可写元数据时退回当前聊天的内存，聊天切换后不会共用。
+  const transientNames=new WeakMap();
+  function candidates(c,base,continuing) {
+    if(!opts.素材)return {};
+    const last=continuing&&previousSnapshot(c.chat,c.chat.length);
+    const source=last&&last.i===c.chat.length-1?last.data:base;
+    let db;
+    try{db=repository(c.chatMetadata,true)}catch{}
+    const persistent=db&&Object.isExtensible(db);
+    if(!persistent){
+      let cached=transientNames.get(c.chat);
+      if(!cached||cached.id!==keyFor(c))transientNames.set(c.chat,cached={id:keyFor(c),db:{}});
+      db=cached.db;
+    }
+    try{
+      const result=savedRoster(db,source,opts,true);
+      if(!result)throw Error('名单不可用');
+      if(persistent&&result.changed&&typeof c.saveMetadata==='function'){
+        const failed=()=>warn('候选名单暂未保存，请检查聊天元数据');
+        try{Promise.resolve(c.saveMetadata()).catch(failed)}catch{failed()}
+      }
+      return result;
+    }catch{
+      warn('候选名单读取失败，本轮保留其他变量');
+      return {};
+    }
+  }
   let opts = options(), active = true, inFlight = false, changes = 0;
   let current = null, generation = '', continuation = null, busy = false;
   const info = {version:VERSION,截断次数:0,最近截断:'',最近错误:'',最近注入:null,已绑定宏:false,
@@ -1706,7 +1788,7 @@ function install(host,context,api) {
         const continuing=continuation && continuation.chat===c.chat && continuation.index===end &&
           continuation.swipe===(c.chat[end]?.swipe_id ?? 0);
         const receipt=continuing && repository(c.chatMetadata)?.draws[replayId(full,continuation.body)];
-        const usable=update ? {} : draw(full,opts);
+        const usable=update ? {} : candidates(c,full,continuing);
         current={key,chat:c.chat,epoch:changes,draw:usable,focus:[],base:identity(base.data),end,
           continuing:!!continuing,denied:receipt?.denied};
       }
@@ -1772,6 +1854,11 @@ function install(host,context,api) {
       const db=save ? repository(work.meta,true) : work.db;
       if (save && db && !own(db.draws,work.reply)) {
         if (work.denied.length) db.draws[work.reply]=copy({focus:work.focus,denied:work.denied});
+      }
+      // 只以校验结束后的实际姓名为准。回放不创建新页，取消生成不消耗候选。
+      if(db?.names&&opts.素材){
+        const names=savedRoster(db,full,opts,live,work.turn?.draw?.ref ?? full[NAME_REF]);
+        if(names?.ref)full[NAME_REF]=names.ref;
       }
       variables.stat_data=foldArchive(full,db,opts,work.focus,save);
     } catch {
