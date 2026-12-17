@@ -1,8 +1,8 @@
-// 高中小助手 1.0.7 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.8 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.7';
+const VERSION = '1.0.8';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -3375,20 +3375,32 @@ function handbookUI(host,frame,document,context) {
   const buttons=[...document.querySelectorAll('nav button')];
   const storageKey='NLKASHEI_SilentSchool';
   const slot=host.matchMedia?.('(pointer:coarse)').matches?'touch':'desktop';
-  let edge="",anchor=null,blockClick=false;
-  let scaleStep=0,x,y,moved=false,collapsed=!!frame,grab=null,lastOpener=null;
+  let edge="",folded=null,opened=null,locating=false,blockClick=false;
+  let scaleStep=0,x,y,collapsed=!!frame,grab=null,lastOpener=null;
   const clamp=(n,min,max)=>Math.max(min,Math.min(n,max));
+  const point=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)?{x:p.x,y:p.y}:null;
   if(frame){
     document.body.classList.add('live');
+    for(const side of ['top','bottom'])
+      frame.style.setProperty('--hs-safe-'+side,'env(safe-area-inset-'+side+', 0px)');
     try{
       const pref=context?.()?.extensionSettings?.[storageKey]?.layout?.[slot];
       if(pref){
         if(Number.isInteger(pref.scaleStep))scaleStep=clamp(pref.scaleStep,-3,4);
         if(typeof pref.collapsed==='boolean')collapsed=pref.collapsed;
+        folded=point(pref.folded);
+        opened=point(pref.opened);
+        // 旧版曾用绝对坐标保存方块与锚点。
+        if(pref.moved){
+          const legacy=p=>point(p)?{x:p.x,y:p.y-10}:null;
+          folded??=legacy(pref.anchor)??(collapsed?legacy(pref):null);
+          if(!collapsed)opened??=legacy(pref);
+        }
+        if(folded&&['left','right'].includes(pref.edge))edge=pref.edge;
       }
     }catch{}
   }
-  // 位置仅在当前聊天有效，重新打开时只沿用缩放和收放偏好。
+  // 视口临时缩小时只调整显示，不覆盖用户拖好的位置。
   function remember(){
     if(!frame)return;
     try{
@@ -3396,7 +3408,7 @@ function handbookUI(host,frame,document,context) {
       if(!ext||typeof c.saveSettingsDebounced!=='function')return;
       const prefs=ext[storageKey]??={};
       const layouts=prefs.layout??={};
-      const next={scaleStep,collapsed};
+      const next={scaleStep,collapsed,edge,folded,opened};
       if(JSON.stringify(layouts[slot])===JSON.stringify(next))return;
       layouts[slot]=next;
       Promise.resolve(c.saveSettingsDebounced()).catch(()=>console.warn('[在校手册] 布局保存失败'));
@@ -3405,11 +3417,19 @@ function handbookUI(host,frame,document,context) {
   const style=(k,v)=>frame.style.setProperty(k,v,'important');
   const bounds=()=>{
     const v=host.visualViewport;
-    return v?.width&&v.height?{left:v.offsetLeft,top:v.offsetTop,width:v.width,height:v.height}:
+    const b=v?.width&&v.height?{left:v.offsetLeft,top:v.offsetTop,width:v.width,height:v.height}:
       {left:0,top:0,width:host.innerWidth,height:host.innerHeight};
+    if(frame){
+      const css=host.getComputedStyle(frame);
+      const pad=side=>Math.min(Math.max(0,(b.height-56)/2),
+        10+Math.max(0,parseFloat(css.getPropertyValue('--hs-safe-'+side))||0));
+      const top=pad('top'),bottom=pad('bottom');
+      b.top+=top;b.height-=top+bottom;
+    }
+    return b;
   };
-  function position(nx,ny){
-    const b=bounds(),w=Math.ceil(parseFloat(win.style.width)),h=Math.ceil(parseFloat(win.style.height));
+  function position(nx,ny,b=bounds()){
+    const w=Math.ceil(parseFloat(win.style.width)),h=Math.ceil(parseFloat(win.style.height));
     const dock=collapsed&&!grab&&edge;
     const peek=Math.min(w,host.matchMedia?.('(pointer:coarse)').matches?26:22);
     const right=b.left+b.width;
@@ -3421,23 +3441,30 @@ function handbookUI(host,frame,document,context) {
     else{win.style.left=x+'px';win.style.top=y+'px'}
   }
   function layout(){
-    const {left,top,width,height}=bounds();
+    const b=bounds(),{left,top,width,height}=b;
     const margin=Math.min(width,height)<550?6:18;
-    const wLimit=Math.max(1,width-2*margin),hLimit=Math.max(1,height-2*margin);
+    const wLimit=Math.max(1,Math.floor(width-2*margin)),hLimit=Math.max(1,Math.floor(height-2*margin));
     const base=Math.min(wLimit,frame?414:472,Math.max(Math.min(wLimit,325),hLimit*941/1672));
     const normal=Math.min(base*(1+scaleStep/10),wLimit,hLimit*941/337);
-    const side=Math.min(56,width,height);
+    const side=Math.min(56,Math.floor(width),Math.floor(height));
     const sc=collapsed?side/224:normal/941;
     const bodyHeight=Math.min(1435,Math.max(100,hLimit/sc-237));
     win.classList.toggle('short',bodyHeight<1250);
     win.classList.toggle('landscape',bodyHeight<800);
     const w=collapsed?side:normal,h=collapsed?side:Math.min(hLimit,(bodyHeight+237)*sc);
-    let nx=x,ny=y;
-    if(!moved){
-      nx=left+(width-Math.ceil(w))/2;
-      ny=top+(height-Math.ceil(h))/2;
-    }else if(collapsed&&anchor){
-      nx=anchor.x;ny=anchor.y;
+    const saved=collapsed?folded:opened;
+    let nx=left+(width-Math.ceil(w))/2,ny=top+(height-Math.ceil(h))/2;
+    if(grab?.drag){
+      nx=x;ny=y;
+    }else if(!locating&&saved){
+      nx=left+saved.x;ny=top+saved.y;
+    }else if(!locating&&frame){
+      nx=left+width-w-margin;
+      ny=top+Math.min(60,Math.max(margin,height-h-margin));
+      if(!collapsed&&folded){
+        nx=left+(edge==='left'?margin:edge==='right'?width-w-margin:folded.x);
+        ny=top+folded.y;
+      }
     }
     if(frame){
       style('width',Math.ceil(w)+'px');style('height',Math.ceil(h)+'px');
@@ -3452,7 +3479,7 @@ function handbookUI(host,frame,document,context) {
     $('zoom').textContent=Math.round(normal*100/base)+'%';
     $('smaller').disabled=scaleStep<=-3;
     $('bigger').disabled=scaleStep>=4||wLimit-normal<.1;
-    position(nx,ny);
+    position(nx,ny,b);
     if(document.activeElement===$('memo'))scrollPane.scrollTop=scrollPane.scrollHeight;
   }
   function closePop(){
@@ -3481,19 +3508,17 @@ function handbookUI(host,frame,document,context) {
   $('options').onclick=()=>openPop($('options'));
   $('identity').onclick=()=>openPop($('identity'));
   $('veil').onclick=e=>{if(e.target===$('veil')||e.target.closest('.dismiss'))closePop()};
-  function recenter(){
-    moved=false;anchor=null;edge='';
-    layout();
+  function restorePosition(){
+    locating=false;layout();
   }
-  function showHandbook(){
-    if(collapsed&&moved)anchor={x,y};
-    collapsed=false;moved=false;
+  function showHandbook(find=false){
+    collapsed=false;locating=find;
     layout();remember();
   }
   fold.onclick=()=>{
     if(collapsed)return showHandbook();
     closePop();
-    collapsed=true;moved=!!anchor;
+    collapsed=true;locating=false;
     layout();remember();
   };
   function switchTab(b) {
@@ -3516,7 +3541,7 @@ function handbookUI(host,frame,document,context) {
   });
   $('smaller').onclick=()=>{scaleStep--;layout();remember()};
   $('bigger').onclick=()=>{scaleStep++;layout();remember()};
-  $('reset').onclick=()=>{scaleStep=0;recenter();remember();closePop()};
+  $('reset').onclick=()=>{scaleStep=0;folded=opened=null;edge='';restorePosition();remember();closePop()};
   // 拖动用同一个屏幕坐标系。跨 iframe 移位后，指针的局部坐标会随之改变。
   fold.addEventListener('click',e=>{
     if(blockClick&&e.detail){e.preventDefault();e.stopImmediatePropagation()}
@@ -3538,7 +3563,7 @@ function handbookUI(host,frame,document,context) {
       const zoom=host.visualViewport?.scale||1;
       const dx=(e.screenX-grab.sx)/zoom,dy=(e.screenY-grab.sy)/zoom;
       if(!grab.drag&&Math.hypot(dx,dy)<6)return;
-      grab.drag=true;moved=true;if(collapsed)edge='';bar.classList.add('dragging');
+      grab.drag=true;locating=false;if(collapsed)edge='';bar.classList.add('dragging');
       position(grab.x+dx,grab.y+dy);
     });
     function release(e){
@@ -3552,12 +3577,13 @@ function handbookUI(host,frame,document,context) {
         return;
       }
       blockClick=target===fold;
+      const b=bounds(),w=parseFloat(win.style.width);
+      const saved={x:Math.round(x-b.left),y:Math.round(y-b.top)};
       if(collapsed){
-        const b=bounds(),w=parseFloat(win.style.width);
         edge=x<=b.left+6?'left':x+w>=b.left+b.width-6?'right':'';
-        anchor={x,y};
-      }
-      position(x,y);
+        folded=saved;
+      }else opened=saved;
+      layout();remember();
     }
     for(const name of ['pointerup','pointercancel','lostpointercapture'])target.addEventListener(name,release);
   }
@@ -3580,7 +3606,7 @@ function handbookUI(host,frame,document,context) {
   host.visualViewport?.addEventListener('scroll',layout);
   layout();
   return {
-    closePop,openPop,recenter,showHandbook,
+    closePop,openPop,restorePosition,showHandbook,
     resetChat(){
       closePop();resizeNote(false);switchTab(buttons[0]);
       document.querySelectorAll('.filter').forEach(input=>input.value='');
@@ -4129,7 +4155,7 @@ function connectHandbook(host,frame,bridge,context,active,plannedEdit) {
     const appeared=!last||frame.style.display==='none';
     frame.style.setProperty('display','block','important');
     const switched=bind(c), now=probe(c);
-    if(appeared||switched)ui.recenter();
+    if(appeared||switched)ui.restorePosition();
     if(!force && !switched && last && now.every((x,i)=>last[i]===x))return;
     last=now;
     if(switched){ui.resetChat();resetEdit();recheck()}
@@ -4168,7 +4194,7 @@ function connectHandbook(host,frame,bridge,context,active,plannedEdit) {
   return {dispose,show(){
     if(stopped||!active()||context().groupId||context().characterId==null)return;
     refresh(false);
-    ui.showHandbook();
+    ui.showHandbook(true);
   }};
 }
 
