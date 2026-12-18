@@ -1,8 +1,8 @@
-// 高中小助手 1.1.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.3 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1273,22 +1273,62 @@ function chooseName(data,person,history,random=Math.random,region='') {
 }
 
 // 3b. 候选只靠已保存姓名核销。未使用的姓名、性别、性格及顺序原样保留。
-const temperaments=splitWords(`
-  慢热 爽快 温和 内敛 外向 安静 热情 坦率 稳重 随和 活泼 害羞
-  清冷 健谈 沉着 随性 直率 急性子 慢性子 敏锐 腼腆 洒脱 谨慎 大方
-  寡言 机灵 耿直 开朗 沉稳 认真 随遇而安 细腻 率真 乐观 冷淡 爱开玩笑
-  护短 好胜 念旧 心软 爱面子 倔强 讲义气 怕麻烦 容易较真 有主见 缺乏自信 自尊心强
-  容易心虚 嘴硬 记仇 好奇心重 多疑 心细 爱逞强 好说话 不服输 有点自负 爱操心 爱攀比
-  自来熟 怕生 爱热闹 喜欢独处 合群 有点孤僻 见外 怕冷场 不会拒绝 容易心疼人 重感情 爱当和事佬
-  嘴快 嘴严 毒舌 爱抬杠 爱说反话 说话绕弯 爱接话 有点贫 爱打圆场 嘴笨 喜欢讲道理 爱挖苦人
-  心宽 敏感 多愁善感 容易急眼 爱生闷气 没脾气 喜怒形于色 爱多想 悲观 容易紧张 没心没肺 有点拧巴
-  果断 优柔寡断 有耐心 冲动 自律 拖拉 毛躁 有韧劲 做事一板一眼 三分钟热度 不爱按规矩来 没什么主见
-  自私 圆滑 怯懦 势利 小心眼 虚荣 强势 刻薄 爱占小便宜 爱出风头 喜欢管人 嫉妒心强
-  仗义 宽厚 正直 诚恳 可靠 有分寸 心直口快 待人厚道 乐于助人 恩怨分明 重承诺 吃软不吃硬
-  闷骚 反射弧长 迷糊 爱走神 爱凑热闹 好为人师 包袱重 笑点低 容易脸红 爱显摆 有点孩子气 爱钻牛角尖
-  嘴硬心软 外冷内热 外热内冷 胆小又好奇 人越多话越少 越紧张话越多 对熟人话多 看着随和其实很犟 好哄又爱生气 心里有数嘴上装傻 平时懒散遇事靠谱 怕丢脸又爱逞能
-  喜欢暗暗较劲 怕欠人情 不爱解释 很吃夸奖 不爱服软 容易迁怒 容易被带着走 看人脸色行事 遇事先怪自己 爱替人做主 嘴上没把门 心里藏不住事
-`);
+// 每个空位先按权重选组，组内等概率抽取。名单中保留的性格同样参与去重。
+const temperamentGroups={
+  正面:splitWords(`
+    爽快 温和 热情 坦率 稳重 随和 活泼 沉着
+    敏锐 洒脱 大方 机灵 耿直 开朗 沉稳 认真
+    细腻 率真 乐观 讲义气 有主见 心细 合群 容易心疼人
+    重感情 嘴严 爱打圆场 心宽 果断 有耐心 自律 有韧劲
+    仗义 宽厚 正直 诚恳 可靠 有分寸 待人厚道 乐于助人
+    恩怨分明 重承诺 嘴硬心软 外冷内热 平时懒散遇事靠谱 守信 知恩图报 恋爱专一
+    乐于分享 敢作敢当 善解人意 不爱揭人短 会替人解围 懂得尊重拒绝 愿意听人说完 能真心服输
+    认错不嘴硬 见不得人被欺负 怕事却肯作证 嘴上嫌弃手上帮忙
+  `),
+  中性:splitWords(`
+    慢热 内敛 外向 安静 害羞 清冷 健谈 随性
+    直率 急性子 慢性子 腼腆 谨慎 寡言 随遇而安 冷淡
+    爱开玩笑 护短 好胜 念旧 心软 爱面子 倔强 怕麻烦
+    容易较真 缺乏自信 自尊心强 容易心虚 嘴硬 好奇心重 爱逞强 好说话
+    不服输 爱操心 自来熟 怕生 爱热闹 喜欢独处 有点孤僻 见外
+    怕冷场 不会拒绝 爱当和事佬 嘴快 爱说反话 说话绕弯 爱接话 有点贫
+    嘴笨 喜欢讲道理 敏感 多愁善感 没脾气 喜怒形于色 爱多想 悲观
+    容易紧张 没心没肺 有点拧巴 优柔寡断 做事一板一眼 三分钟热度 不爱按规矩来 没什么主见
+    圆滑 怯懦 心直口快 吃软不吃硬 闷骚 反射弧长 迷糊 爱走神
+    爱凑热闹 好为人师 包袱重 笑点低 容易脸红 有点孩子气 外热内冷 胆小又好奇
+    人越多话越少 越紧张话越多 对熟人话多 看着随和其实很犟 好哄又爱生气 心里有数嘴上装傻 怕丢脸又爱逞能 喜欢暗暗较劲
+    怕欠人情 不爱解释 很吃夸奖 不爱服软 容易被带着走 看人脸色行事 遇事先怪自己 心里藏不住事
+    恋爱脑 憧憬初恋 暗恋藏不住 怕表白后做不成朋友 很吃直球 期待被偏爱 容易心动 感情慢半拍
+    把好意当喜欢 嘴上大胆实际害羞 越喜欢越躲着走 遇到喜欢的人就嘴笨 渴望亲近又怕被看穿 害怕被取代 缺爱 容易依赖别人
+    渴望被追求 对亲密关系好奇 对情欲羞于启齿 性压抑 习惯压抑欲望 越禁止越好奇 怕亲近招来闲话 禁欲
+  `),
+  负面:splitWords(`
+    记仇 多疑 有点自负 爱攀比 毒舌 爱抬杠 爱挖苦人 容易急眼
+    爱生闷气 冲动 拖拉 毛躁 自私 势利 小心眼 虚荣
+    强势 刻薄 爱占小便宜 爱出风头 喜欢管人 嫉妒心强 爱显摆 爱钻牛角尖
+    容易迁怒 爱替人做主 嘴上没把门 笑里藏刀 见不得别人好 喜欢暗中使绊子 当面夸背后贬 爱揭人短
+    假好心 爱拿别人的痛处开玩笑 专挑人多时拆台 把秘密当谈资 欺软怕硬 仗势欺人 喜欢羞辱别人 享受支配感
+    爱拿老实人取乐 起哄不嫌事大 爱给人起损人的外号 把欺负人当玩笑 喜欢逼人服软 对弱者没耐心 精致利己 过河拆桥
+    见风使舵 习惯利用别人 有事才认朋友 爱抢功劳 惯于推卸责任 爱拿人情要挟人 习惯留一手 巴结有用的人
+    输不起 嫉妒成绩好的同学 爱贬低对手 嘴上摆烂背地苦学 见人用功就焦虑 爱打听别人分数 看排名交朋友 害怕被同桌超过
+    总拿成绩压人 考差了就找人出气 拉帮结派 挑拨离间 擅长装无辜 喜欢孤立异己 爱传半真半假的话 喜欢逼朋友站队
+    爱拿冷落惩罚人 擅长卖惨 习惯试探人心 喜欢替小圈子定规矩 占有欲强 控制欲强 善妒 喜欢玩弄感情
+    渴望被追捧 拿分手威胁人 喜欢吊人胃口 把关心当成管束 爱翻旧账 容易吃醋 袖手旁观 幸灾乐祸
+    崇拜强者 厌恶弱者 冷眼看人出丑 出了事只求自保 怕被排挤就跟着欺负人 对人严对己宽 习惯把错怪给受害者 为讨好人出卖朋友
+    爱传桃色谣言 爱起哄撮合 喜欢打听别人隐私 缺乏边界感 看谁亲近都要编排 把暧昧当谈资 轻浮 喜新厌旧
+    享受暧昧 习惯脚踏两条船 对朋友仗义对外人刻薄 平时懦弱得势就欺人 渴望认可又瞧不起人 表面守规矩私下爱越界 一边讨好一边记恨 只对亲近的人发火
+    嘴上正义遇事装聋 人前大方私下斤斤计较 受了委屈就欺负更弱的人 怕丢脸就倒打一耙 好色 纵欲 欲望强烈 沉迷感官享受
+  `),
+};
+const temperaments=Object.values(temperamentGroups).flat();
+function temperamentPicker(kept,random){
+  const pools=[['正面',25],['中性',35],['负面',40]].map(([group,weight])=>
+    [temperamentGroups[group].filter(t=>!kept.has(t)),weight]);
+  return ()=>{
+    const list=weighted(pools,random);
+    return list.splice(Math.floor(random()*list.length),1)[0];
+  };
+}
 function refillRoster(data,opts,old,count,random) {
   const history=nameContext(data);
   const kept=old.slice();
@@ -1305,7 +1345,7 @@ function refillRoster(data,opts,old,count,random) {
     traits.add(row[2]);
   }
   if (!missing.length)return kept;
-  const pool=temperaments.filter(t=>!traits.has(t));
+  const pickTrait=temperamentPicker(traits,random);
   const sexes=new Set(kept.filter(Boolean).map(r=>r[1]));
   for (const i of missing) {
     const sex=sexes.size===1?(sexes.has('男')?'女':'男'):random()<0.5?'女':'男';
@@ -1313,7 +1353,7 @@ function refillRoster(data,opts,old,count,random) {
     for(let attempt=0;attempt<8;attempt++){
       const name=chooseName(data,{年龄,性别:sex},history,random,opts.姓氏地域).姓名候选?.[0];
       if(!name)continue;
-      kept[i]=[name,sex,pool.splice(Math.floor(random()*pool.length),1)[0]];
+      kept[i]=[name,sex,pickTrait()];
       sexes.add(sex);
       break;
     }
@@ -4403,7 +4443,8 @@ if(host.document?.body){
 if (typeof window==='undefined' && typeof module!=='undefined') {
   module.exports={install,optimal,inspectMain,blockReason,options,draw,selectView,rank,derived,repository,
     foldArchive,openArchive,fullSnapshot,guardCommands,identity,visible,COLD,BANK,EXTRA,SINGLE,
-    givenNames,surnameWeights,nameContext,chooseName,scoreName,nameParts,sounds,nameStyles,temperaments};
+    givenNames,surnameWeights,nameContext,chooseName,scoreName,nameParts,sounds,nameStyles,temperaments,
+    temperamentGroups,temperamentPicker,rosterText};
 } else {
   const host=window.parent;
   const readContext=() => host.SillyTavern?.getContext?.() ?? SillyTavern;
