@@ -1,8 +1,8 @@
-// 高中小助手 1.1.1 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1615,8 +1615,9 @@ function currentPool(plot,world) {
     (!now || !row.期限 || deadline(row)>=now)));
 }
 // 索引独立于写回对象。正文只接收可见档案，更新端可检索本班及其他常驻身份。
-function peopleIndex(data,view,role,opts) {
-  const labels={玩家:data.玩家.姓名 || '玩家'};
+function peopleIndex(data,view,role) {
+  const plot=role==='正文',index={玩家:data.玩家.姓名 || '玩家'};
+  const lines=[],groups=new Map(),visibleNames={...index};
   const refs=new Set(keys(view.人物));
   for (const group of Object.values(view.剧情)) for (const [,x] of entries(group)) {
     for (const id of x.涉及 || []) refs.add(id);
@@ -1624,24 +1625,43 @@ function peopleIndex(data,view,role,opts) {
   }
   for (const [,p] of entries(view.人物)) for (const id of keys(p.关系)) refs.add(id);
   for (const [,f] of entries(view.势力)) if (f.负责人) refs.add(f.负责人);
-  const label=(p,n)=>String(p||'').slice(0,n);
-  let room=Math.min(1000,Math.max(260,Math.floor(opts.提示字符/5)));
-  function add(id,required) {
+  // 结算需能识别所有旧编号，包括冷档。只限单条长度，不再按剩余字符截断名单。
+  if(!plot)for(const id of keys(data.人物))refs.add(id);
+  const label=(p,n)=>Array.from(String(p||'').replace(/\s+/g,' ').trim()).slice(0,n).join('');
+  for(const id of refs){
+    if(plot&&!own(view.人物,id))continue;
     const p=data.人物[id];
-    if (!p || own(labels,id)) return;
-    const name=label(p.姓名 || p.称呼 || p.身份 || p.外貌,20);
-    const job=label(p.身份,24);
-    const tag=job && job!==name ? name+'·'+job : name;
-    if (!tag || (!required && room<id.length+tag.length+6)) return;
-    labels[id]=tag;
-    room-=id.length+tag.length+6;
+    if (!p || own(index,id))continue;
+    const job=label(p.身份,plot?24:12);
+    const name=label(p.姓名||p.称呼,20)||job||label(p.外貌,plot?20:12);
+    const score=p.关系?.玩家?.好感;
+    const favor=!plot&&Number.isFinite(score)?' 好感'+score:'';
+    index[id]=name+(job&&job!==name?'·'+job:'')+favor;
+    // 已发的档案自带姓名和好感。索引不授予整档覆盖权限。
+    const row=view.人物[id];
+    if((row?.姓名||row?.称呼)&&(plot||!job||row.身份))continue;
+    if(plot){visibleNames[id]=index[id];continue}
+    if(job!==name && job.length>=4 && job===p.身份){
+      if(!groups.has(job))groups.set(job,[]);
+      groups.get(job).push({id,short:id+' '+name+favor});
+    }else lines.push(id+' '+index[id]);
   }
-  for (const id of refs) if (role!=='正文' || own(view.人物,id)) add(id,true);
-  if (role!=='正文') {
-    const ids=keys(data.人物);
-    for (const id of [...ids.slice(0,opts.常驻人物),...ids.slice(opts.常驻人物).reverse()]) add(id,false);
+  // 相同身份共用标题。同名人物保留各自的完整编号和好感。
+  const grouped=[];
+  for(const [job,rows] of groups){
+    if(rows.length<3){
+      for(const {id} of rows)lines.push(id+' '+index[id]);
+    }else{
+      grouped.push('【'+job+'】');
+      for(const {short} of rows)grouped.push(short);
+    }
   }
-  return labels;
+  if(plot)lines.push('人物索引 '+compact(visibleNames));
+  else if(lines.length||grouped.length){
+    lines.unshift('人物索引（已建档）');
+    lines.push(...grouped);
+  }
+  return {index,lines};
 }
 function freeIds(data) {
   // 即便编号只在冷档中存在，也不能把它分给新人物。这里只给建议，不设抽取序号。
@@ -2003,17 +2023,11 @@ function selectView(data,scene,turn,role,opts) {
   }
   const due = r.due.filter(id => own(view.剧情.进行中事件,id));
   const linked=enrich(data,view,scene,r,role,opts);
-  const index=peopleIndex(data,view,role,opts);
   const extraCost=briefRelations(data,view);
-  // 保留内存中的完整索引供权限检查，提示中仅列未展示身份的编号。
-  const supplement=Object.fromEntries(entries(index).filter(([id])=>{
-    const row=view.人物[id];
-    return !row || (!row.姓名 && !row.称呼);
-  }));
-  const lines = ['人物索引 '+compact(supplement)];
-  budget+=compact(index).length-compact(supplement).length-extraCost;
-  if (!plot) lines.push('档案节选，沿用原编号。先演绎后建档，路人随事记。关系逐项改，好感用delta。可用新号 '+freeIds(data)+'。');
+  const {index,lines}=peopleIndex(data,view,role);
+  budget-=extraCost+lines.join('\n').length;
   if (!plot) {
+    lines.push('已有NPC沿用原编号逐字段更新，禁止重复建档。已有好感用delta。先演绎后建档，路人随事记。可用新号 '+freeIds(data)+'。');
     // 提供原始归属供模型复核，班级/寝室/小团体的性质和建档价值由模型判断。
     const missing=new Set();
     for(const id of [...keys(view.人物),...keys(index)]) {
