@@ -1,8 +1,8 @@
-// 高中小助手 1.0.9 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.0 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.9';
+const VERSION = '1.1.0';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1914,6 +1914,25 @@ function enrich(data,view,scene,r,role,opts){
   return {notes,ids,report:{跨度分钟:minutes,幕后人物:actors,关系:pairs,势力:groups,伏笔:clues,字符:limit-room}};
 }
 
+// 只给已入选的简档补对玩家的关系，不展开全校索引、私人记忆或其他人的关系。
+function briefRelations(data,view) {
+  let cost=0;
+  for(const [id,row] of entries(view.人物)){
+    const rel=data.人物[id]?.关系?.玩家;
+    if(!rel||row.关系?.玩家)continue;
+    const brief=pick(rel,['好感','定位','态度']);
+    for(const [key,max] of [['定位',16],['态度',32]]){
+      const v=brief[key];
+      if(typeof v==='string'&&v.length>max)brief[key]=Array.from(v).slice(0,max-1).join('')+'…';
+    }
+    if(!keys(brief).length)continue;
+    const next={...row,关系:{...row.关系,玩家:brief}};
+    cost+=compact(next).length-compact(row).length;
+    view.人物[id]=next;
+  }
+  return cost;
+}
+
 function selectView(data,scene,turn,role,opts) {
   const plot = role === '正文', extra = role === '更新';
   const r = rank(data,scene,opts,role);
@@ -1985,8 +2004,15 @@ function selectView(data,scene,turn,role,opts) {
   const due = r.due.filter(id => own(view.剧情.进行中事件,id));
   const linked=enrich(data,view,scene,r,role,opts);
   const index=peopleIndex(data,view,role,opts);
-  const lines = ['人物索引 '+compact(index)];
-  if (!plot) lines.push('变量按需节选，沿用原编号。先演绎后建档，路人随事记，重逢先查索引。可用新号 '+freeIds(data)+'。');
+  const extraCost=briefRelations(data,view);
+  // 保留内存中的完整索引供权限检查，提示中仅列未展示身份的编号。
+  const supplement=Object.fromEntries(entries(index).filter(([id])=>{
+    const row=view.人物[id];
+    return !row || (!row.姓名 && !row.称呼);
+  }));
+  const lines = ['人物索引 '+compact(supplement)];
+  budget+=compact(index).length-compact(supplement).length-extraCost;
+  if (!plot) lines.push('档案节选，沿用原编号。先演绎后建档，路人随事记。关系逐项改，好感用delta。可用新号 '+freeIds(data)+'。');
   if (!plot) {
     // 提供原始归属供模型复核，班级/寝室/小团体的性质和建档价值由模型判断。
     const missing=new Set();
@@ -2063,14 +2089,46 @@ function dateRumors(data,previous) {
     if (!old || ['内容','范围','热度','来源'].some(k=>old[k]!==x[k])) x.时间=day;
   }
 }
-function guardCommands(commands,full,turn,toPath,prior = []) {
-  const seen = new Set(), accepted = [], denied = new Set(prior);
+function equalField(a,b) {
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const fields=keys(a);
+  return fields.length===keys(b).length && fields.every(k=>own(b,k)&&equalField(a[k],b[k]));
+}
+function sameWrite(full,parts,value,insert){
+  let parent=full;
+  for(const key of parts.slice(0,-1)){
+    if(!own(parent,key))return false;
+    parent=parent[key];
+  }
+  // 往数组插入相同元素会改变长度，不能按同值覆盖处理。
+  return (!insert||isMap(parent)) && own(parent,parts.at(-1)) && equalField(parent[parts.at(-1)],value);
+}
+function guardCommands(commands,full,turn,toPath,prior = [],details=[],priorDetails=[]) {
+  const seen = new Set(), accepted = [], denied = new Set(), previous = new Set(prior), touched=[];
+  const overlap=(p,q)=>p.slice(0,Math.min(p.length,q.length)).every((k,i)=>k===q[i]);
+  function reject(fp,parts,why){
+    if(denied.has(fp))return;
+    denied.add(fp);
+    details.push([why,...parts.slice(0,6).map(k=>k.slice(0,48))]);
+  }
   const maps = {人物:full.人物,势力:full.势力,传闻:full.传闻};
   const path = raw => {
     const arr = toPath(String(raw || '').replace(/^(['"])(.*)\1$/,'$2'));
     if (['stat_data','status_current_variables'].includes(arr[0])) arr.shift();
     return arr;
   };
+  // 防止把已有的玩家关系当作新关系重建。新增其他关系及逐字段更新不受影响。
+  function overwritesRelation(parts,c){
+    if(!turn||c.type!=='insert'||parts[0]!=='人物'||parts[2]!=='关系'||
+      !(parts.length===3||parts.length===4&&parts[3]==='玩家'))return false;
+    const old=full.人物[parts[1]]?.关系?.玩家;
+    if(!isMap(old))return false;
+    let value;
+    try{value=JSON.parse(c.args.at(-1))}catch{return false}
+    const rel=parts.length===3?value?.玩家:value;
+    return isMap(rel)&&keys(rel).some(k=>own(old,k)&&!equalField(old[k],rel[k]));
+  }
   // 轮换简档只展示了部分字段。允许更新已读部分和建立新字段，保留未读的原值。
   function shown(row,record,path) {
     for(const key of path){
@@ -2078,50 +2136,61 @@ function guardCommands(commands,full,turn,toPath,prior = []) {
       if(!own(record,key))return false;
       row=row[key];record=record[key];
     }
-    if(!isMap(row))return true;
+    if(!isMap(row))return typeof row!=='string'||row===record;
     return keys(row).every(key=>own(record,key)&&shown(row[key],record[key],[]));
   }
-  function allowed(parts,op) {
-    if (!parts.length || parts.some(k => k.startsWith('$') || ['constructor','prototype','__proto__'].includes(k))) return false;
-    if (parts[0] === '人物生成') return false;
+  function blocked(parts,op) {
+    if (!parts.length || parts.some(k => k.startsWith('$') || ['constructor','prototype','__proto__'].includes(k))) return 'reserved';
+    if (parts[0] === '人物生成') return 'retired';
     if (parts[0]==='剧情' && parts[1]==='候选事件' && parts.length===2)
-      return op==='replace';
-    if (!turn) return true;
+      return op==='replace'?null:'pool';
+    if (!turn) return;
     const [k,id,sub] = parts;
     const read=turn.settlement;
     if(read && ['人物','势力'].includes(k) && own(read[k],id) && own(full[k],id)) {
       const identityUpdate=k==='人物' && op==='put' && parts.length===3 && ['称呼','姓名','身份','状态'].includes(sub);
-      if(!identityUpdate&&!shown(full[k][id],read[k][id],parts.slice(2)))return false;
+      if(!identityUpdate&&!shown(full[k][id],read[k][id],parts.slice(2)))return 'partial';
     }
     if(read && k==='剧情' && id==='历史事件' && own(read.剧情.历史事件,sub) &&
-      !shown(full.剧情.历史事件[sub],read.剧情.历史事件[sub],parts.slice(3)))return false;
+      !shown(full.剧情.历史事件[sub],read.剧情.历史事件[sub],parts.slice(3)))return 'partial';
     if (own(maps,k)) {
-      if (!id) return false;
+      if (!id) return 'whole';
       if (own(maps[k],id) && !turn.exposed[k].has(id)) {
         // 只见到身份索引时允许确认称呼或更新近况，隐藏档案不能被整份替换。
-        return k==='人物' && op==='put' && turn.indexed?.has(id) && parts.length===3 &&
-          ['称呼','姓名','身份','状态'].includes(sub);
+        if(!(k==='人物' && op==='put' && turn.indexed?.has(id) && parts.length===3 &&
+          ['称呼','姓名','身份','状态'].includes(sub)))return 'hidden';
       }
     }
     if (k === '剧情') {
-      if (!sub || !own(full.剧情,id)) return false;
-      if (id==='候选事件' && (own(full.剧情.进行中事件,sub) || own(full.剧情.历史事件,sub))) return false;
-      if (own(full.剧情[id],sub) && !turn.exposed[id]?.has(sub)) return false;
-      if ((op === 'put' || op === 'move') && id === '进行中事件' && own(full.剧情.历史事件,sub)) return false;
+      if (!sub || !own(full.剧情,id)) return 'whole';
+      if (id==='候选事件' && (own(full.剧情.进行中事件,sub) || own(full.剧情.历史事件,sub))) return 'used';
+      if (own(full.剧情[id],sub) && !turn.exposed[id]?.has(sub)) return 'hidden';
+      if ((op === 'put' || op === 'move') && id === '进行中事件' && own(full.剧情.历史事件,sub)) return 'closed';
     }
-    return true;
   }
   for (const c of commands) {
-    if(!c || !Array.isArray(c.args) || !c.args.length){denied.add(hash(['缺少参数',c]));continue}
+    if(!c || !Array.isArray(c.args) || !c.args.length){reject(hash(['缺少参数',c]),[],'args');continue}
     const a=c.args, parts=path(a[0]);
     if ((c.type==='insert' && a.length===3) || (c.type==='delete' && a.length===2)) {
       parts.push(String(a[1]).replace(/^(['"])(.*)\1$/,'$2'));
     }
     const fingerprint=hash([c.type,a,c.reason]);
-    if (denied.has(fingerprint)) continue;
-    if (!allowed(parts,c.type==='delete'?'remove':c.type==='set' && parts.length===2?'replace':'put') ||
-        (c.type==='move' && !allowed(path(a[1]),'move'))) {
-      denied.add(fingerprint);
+    // 前序指令可能改了同一字段。保留先修改再还原的顺序语义。
+    if ((c.type==='set'||c.type==='insert'&&a.length===3) && a.length>=2 &&
+        parts.length && !touched.some(p=>overlap(p,parts))){
+      try{if(sameWrite(full,parts,JSON.parse(a.at(-1)),c.type==='insert'))continue}catch{}
+    }
+    if(previous.has(fingerprint)){
+      const saved=priorDetails[prior.indexOf(fingerprint)];
+      reject(fingerprint,Array.isArray(saved)?saved.slice(1):parts,saved?.[0]||'prior');
+      continue;
+    }
+    const dest=c.type==='move'?path(a[1]):null;
+    const why=blocked(parts,c.type==='delete'?'remove':c.type==='set' && parts.length===2?'replace':'put')||
+      (overwritesRelation(parts,c)?'existing':null);
+    const destWhy=!why&&dest&&blocked(dest,'move');
+    if(why||destWhy){
+      reject(fingerprint,destWhy?dest:parts,why||destWhy);
       continue;
     }
     if (c.type === 'add') {
@@ -2129,6 +2198,8 @@ function guardCommands(commands,full,turn,toPath,prior = []) {
       if (seen.has(signature)) continue;
       seen.add(signature);
     }
+    touched.push(parts);
+    if(dest)touched.push(dest);
     accepted.push(c);
   }
   commands.splice(0,commands.length,...accepted);
@@ -2154,8 +2225,52 @@ function derived(data) {
 }
 
 
+// 1.0.x 只存了拦截指纹。展开旧楼时仅用 JSON 数据核对显示标签，不执行指令。
+function priorBlocks(memo,body,before){
+  if(Array.isArray(memo?.blocks))return memo.blocks;
+  if(!memo?.denied?.length)return [];
+  const pending=new Set(memo.denied),result=[];
+  const encode=p=>p.map(k=>'['+JSON.stringify(k)+']').join('');
+  const split=p=>p.slice(1).split('/').map(k=>k.replaceAll('~1','/').replaceAll('~0','~'));
+  for(const m of body.matchAll(/<json_?patch\s*>([\s\S]*?)<\/json_?patch\s*>/gi)){
+    let ops;
+    try{ops=JSON.parse(m[1])}catch{continue}
+    if(!Array.isArray(ops))continue;
+    for(const op of ops){
+      if(typeof op?.path!=='string'||!op.path.startsWith('/'))continue;
+      const p=split(op.path),v=JSON.stringify(op.value),key=p.at(-1),path=encode(p);
+      let type,args;
+      if(op.op==='replace'||op.op==='delta'){type=op.op==='replace'?'set':'add';args=[path,v]}
+      else if(op.op==='insert'||op.op==='add'){
+        type='insert';args=[encode(p.slice(0,-1)),/^\d+$/.test(key)?key:JSON.stringify(key),v];
+      }else if(op.op==='remove'){type='delete';args=[path]}
+      else if(op.op==='move'&&typeof op.from==='string'){type='move';args=[encode(split(op.from)),path]}
+      else continue;
+      if(!pending.delete(hash([type,args,'json_patch'])))continue;
+      if((type==='set'||type==='insert')&&sameWrite(before,p,op.value,type==='insert'))continue;
+      result.push(['prior',...p]);
+    }
+  }
+  return result;
+}
+function blockLabel(item,before){
+  const [why,...parts]=item;
+  const names=parts.map(k=>before.人物?.[k]?.姓名||before.人物?.[k]?.称呼||k);
+  const label=(parts[0]==='人物'&&parts.length>1?names.slice(1):names).join(' · ');
+  const reasons={
+    partial:'本轮只提供了部分资料，保留未展示的内容。',hidden:'本轮未提供该档案，保留原记录。',
+    existing:'已有对玩家的关系，重复建档会覆盖旧值。请逐项更新。',
+    prior:'沿用原楼的拦截结果，保留原记录。',pool:'候选池需要整组替换。',
+    closed:'事件已经结案。',used:'该编号已用于正式事件。',whole:'更新须指定具体档案。',
+    reserved:'该路径受保护。',retired:'该字段已停用。',args:'指令缺少参数。'
+  };
+  const relation=parts[0]==='人物'&&parts[2]==='关系'&&
+    (parts.length===3||parts.length===4&&parts[3]==='玩家');
+  const whyText=relation&&why==='partial'?'关系简档不完整，已保留原关系和记忆。':reasons[why]||reasons.prior;
+  return [label.slice(0,92)||'未识别字段',whyText];
+}
 // @receipt-start
-// 回执仅保留在本次聊天的内存里。额外模型写回和刷新可能替换消息对象。
+// 写回状态只在本次聊天内存中保存。拦截明细随原有重放索引保存。
 function attachReceipts(host,context,same,extra,streaming){
   const doc=host.document;
   if(!doc?.head?.append||!doc.querySelector)return;
@@ -2187,14 +2302,14 @@ function attachReceipts(host,context,same,extra,streaming){
     const c=context(),floor=index??c.chat.length-1;
     return book(c).get(floor+'/'+signature(row));
   }
-  function put(row,flag,reason='',index){
+  function put(row,flag,reason='',index,blocks=[]){
     if(!row||row.is_user||row.is_system)return;
     const c=context(),floor=index??c.chat.length-1;
     const ledger=book(c),id=floor+'/'+signature(row);
     if(ledger.get(id)?.flag===flag)return;
     ledger.delete(id);
     if(ledger.size>=96)ledger.delete(ledger.keys().next().value);
-    ledger.set(id,{flag,reason,time:Date.now()});
+    ledger.set(id,{flag,reason,blocks,time:Date.now()});
     if(floor!==c.chat.length-1)history=true;
     schedule();
   }
@@ -2206,8 +2321,10 @@ function attachReceipts(host,context,same,extra,streaming){
     const broken=!has||incomplete(body)||!opened.test(body)||
       (!commands.length&&(!/<\s*jsonpatch\s*>\s*\[\s*\]\s*<\s*\/\s*jsonpatch\s*>/i.test(body)||
         /<\s*jsonpatch\s*>\s*(?!\s*\[\s*\])/i.test(body)));
-    checks.set(vars,{chat,floor:chat.length-1,key:signature(row),broken,count:commands.length});
+    const check={chat,floor:chat.length-1,key:signature(row),broken,count:commands.length,blocks:[]};
+    checks.set(vars,check);
     if(has||priorExtra)put(row,'busy');
+    return check;
   }
   function rejected(vars,commands){
     const check=checks.get(vars);
@@ -2225,8 +2342,9 @@ function attachReceipts(host,context,same,extra,streaming){
       }catch{return true}
     })){check.broken=true;check.rejected=true}
   }
-  function verify(vars,row,denied,index=context().chat.length-1){
+  function verify(vars,row,index=context().chat.length-1){
     const check=checks.get(vars),key=signature(row);
+    const denied=check?.blocks.length||0;
     const c=context(),ledger=book(c);
     if(check&&(check.chat!==c.chat||check.floor!==index||check.key!==key))return;
     const damaged=denied>0||check?.broken||!any.test(raw(row))||incomplete(raw(row));
@@ -2238,10 +2356,10 @@ function attachReceipts(host,context,same,extra,streaming){
     return success=>{
       if(disposed||!same()||book(context())!==ledger||ledger.get(index+'/'+key)!==pending)return;
       const now=context().chat[index];
-      if(now&&signature(now)===key)put(now,success&&!damaged?'ok':'bad',success?reason:'存档回读未通过，请核对当前楼层及候选。',index);
+      if(now&&signature(now)===key)put(now,success&&!damaged?'ok':'bad',success?reason:'存档回读未通过，请核对当前楼层及候选。',index,check?.blocks);
     };
   }
-    // 仅在展开时读取两个已保存的候选，不解析模型指令或向聊天写入内容。
+    // 仅在展开时对照楼层，不向聊天写入内容。
   function fields(before,after){
     const list=[];
     const safe=x=>{
@@ -2313,7 +2431,23 @@ function attachReceipts(host,context,same,extra,streaming){
       }
       if(!valid(current)||!prior)return note('缺少可对照的楼层存档，无法列出变化。');
       const db=repository(c.chatMetadata);
-      const rows=fields(openArchive(prior,db),openArchive(current,db));
+      const before=openArchive(prior,db);
+      const body=clean(row);
+      const blocks=mark?.blocks?.length?mark.blocks:db?.draws?priorBlocks(db.draws[replayId(before,body)],body,before):[];
+      if(blocks.length){
+        if(!mark?.blocks?.length)note('本楼有 '+blocks.length+' 条更新被拦截。');
+        for(const item of blocks){
+          if(!Array.isArray(item))continue;
+          const [name,reason]=blockLabel(item,before);
+          const line=doc.createElement('div'),title=doc.createElement('strong'),detail=doc.createElement('span');
+          line.className='hs-blocked';title.textContent=name;detail.textContent=reason;
+          line.style.cssText='padding:.38em 0;border-bottom:1px dotted #8886;line-height:1.55';
+          title.style.cssText='display:block;color:var(--hs-note-red,#b04a3b);font-size:.96em';
+          detail.style.cssText='font-size:.94em;opacity:.82';
+          line.append(title,detail);area.append(line);
+        }
+      }
+      const rows=fields(before,openArchive(current,db));
       if(!rows.length)return note('本楼没有可显示的档案变化。');
       const fragment=doc.createDocumentFragment();
       for(const [key,from,to] of rows){
@@ -2437,6 +2571,7 @@ function attachReceipts(host,context,same,extra,streaming){
     chatNode?.querySelectorAll('.hs-added').forEach(n=>n.remove());
   }};
 }
+
 // @receipt-end
 // 7. 酒馆适配与状态栏接口。只连接本角色，页面卸载时释放全部监听。
 function install(host,context,api) {
@@ -2583,7 +2718,7 @@ function install(host,context,api) {
         cleanResponse(message.mes)!==cleanResponse(context.message_content)) return;
     const chat=c.chat, id=keyFor(c), epoch=changes, swipe=message.swipe_id??0, stamp=message.send_date;
     const expected=identity(data), body=hash(cleanResponse(message.mes));
-    const acknowledge=receipts?.verify(context.variables,message,info.本轮拦截,index);
+    const acknowledge=receipts?.verify(context.variables,message,index);
     info.楼层回读='待核对';
     function read(n) {
       if (!sameCard() || ctx().chat!==chat || keyFor(ctx())!==id) return;
@@ -2661,7 +2796,7 @@ function install(host,context,api) {
   }
   function before(variables,commands,message) {
     const raw=variables?.stat_data;
-    receipts?.assess(variables,commands,message);
+    const check=receipts?.assess(variables,commands,message);
     if (!sameCard() || !valid(raw) || !Array.isArray(commands)) return;
     const c=ctx(), last=c.chat.at(-1);
     const db=repository(c.chatMetadata);
@@ -2683,10 +2818,11 @@ function install(host,context,api) {
     // 老档在首次写入时补齐集合。保持用于分支与回放比对的原始快照不变。
     if (!own(full.剧情,'候选事件')) full={...full,剧情:{...full.剧情,候选事件:{}}};
     variables.stat_data=full;
-    const denied=guardCommands(commands,full,memo?.denied?null:turn,api.toPath,memo?.denied ?? turn?.denied);
+    const blocks=check?.blocks||[];
+    const denied=guardCommands(commands,full,memo?.denied?null:turn,api.toPath,memo?.denied ?? turn?.denied,blocks,memo?.blocks);
     if(live) info.本轮拦截=denied.length;
     working.set(variables,{meta:c.chatMetadata,chat:c.chat,chatId:keyFor(c),epoch:changes,swipe:last?.swipe_id ?? 0,
-      rumors:full.传闻,turn,reply,body,live,denied,focus:memo?.focus || turn?.focus || [],db});
+      rumors:full.传闻,turn,reply,body,live,denied,blocks,focus:memo?.focus || turn?.focus || [],db});
   }
   function after(variables) {
     const work=working.get(variables);
@@ -2708,7 +2844,7 @@ function install(host,context,api) {
       if (save && db && !own(db.draws,work.reply)) {
         const ids=work.turn.cycle;
         const receipt={};
-        if(work.denied.length)Object.assign(receipt,copy({focus:work.focus,denied:work.denied}));
+        if(work.denied.length)Object.assign(receipt,copy({focus:work.focus,denied:work.denied,blocks:work.blocks}));
         if(ids?.length)receipt.cycle={prev:work.turn.parent||full[ROTATION]||'',ids:[...ids]};
         if(keys(receipt).length)db.draws[work.reply]=receipt;
       }
