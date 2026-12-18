@@ -1,8 +1,8 @@
-// 高中小助手 1.1.4 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.5 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1993,14 +1993,27 @@ function briefRelations(data,view) {
   return cost;
 }
 
-// 只决定本轮是否提醒。所有切口一起交给正文，剧情选择不依赖脚本判断。
-const conflictPrompt='结合眼下的场合、人物关系、私心和未了旧事，选一处最自然的矛盾主动推进。可从争名额、偏袒、推责、排挤、逼人站队或感情纠葛切入。比如女玩家被人惦记、私下意淫、纠缠或造谣，男玩家被找茬、拿来立威，已有恋情或暧昧时被挖墙脚。也可另选切口，恶意有时只源于无聊、偏见或从众。让人物先行动，玩家的回应留给本人。';
+// 只按玩家档案补充例子，具体矛盾由正文根据现场选择。
+function conflictPrompt(sex){
+  const gender=String(sex??'').trim().toLowerCase();
+  const examples=['女','女生','女性','female','f'].includes(gender)
+    ?'也可能有人惦记她、私下意淫她、纠缠她或造她的谣。'
+    :['男','男生','男性','male','m'].includes(gender)
+      ?'也可能有人故意找他茬、拿他立威，或在他已有恋情或暧昧对象时挖他墙脚。':'';
+  return '结合眼下的场合、人物关系、私心和未了旧事，选一处最自然的矛盾主动推进。可从争名额、偏袒、推责、排挤、逼人站队或感情纠葛切入。'+examples+'也可另选切口，恶意有时只源于无聊、偏见或从众。';
+}
 function promptConflict(chat,end,chatId){
   let round=0;
-  for(let i=1;i<end;i++)if(chat[i]&&!chat[i].is_user&&!chat[i].is_system)round++;
-  // 每五轮选中间的一轮，避免相邻两批连发；重抽、刷新保持一致。
-  const batch=Math.floor(round/5);
-  return round%5===1+parseInt(hash([chatId,batch]).slice(-6),36)%3;
+  for(let i=1;i<end;i++){
+    const row=chat[i];
+    if(!row?.mes||row.is_user||row.is_system)continue;
+    // 通常 MVU 附在正文末尾。独立成楼的纯更新块也不算正文。
+    if(/^\s*<(?:UpdateVariable|JSONPatch)\b/i.test(row.mes)&&!visible(row.mes))continue;
+    round++;
+  }
+  // 聊天决定起点。任意连续五轮两次，间隔一轮或两轮，重抽、刷新不计新轮。
+  const slot=(round+parseInt(hash(chatId??'').slice(-6),36))%5;
+  return slot===0||slot===2;
 }
 function selectView(data,scene,turn,role,opts) {
   const plot = role === '正文', extra = role === '更新';
@@ -2096,7 +2109,7 @@ function selectView(data,scene,turn,role,opts) {
   const bell=bellReminder(data.世界,extra);
   if(bell)lines.push(bell);
   lines.push(...linked.notes);
-  if(!extra&&scene.promptConflict)lines.push(conflictPrompt);
+  if(!extra&&scene.promptConflict)lines.push(conflictPrompt(data.玩家.性别));
   const noteTag = extra ? '高中更新提示' : '高中提示';
   const output = '<status_current_variable>\n'+compact(view)+'\n</status_current_variable>\n<'+noteTag+'>\n'
     +lines.join('\n')+'\n</'+noteTag+'>';
