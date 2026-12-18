@@ -1,8 +1,8 @@
-// 高中小助手 1.0.8 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.0.9 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1793,7 +1793,8 @@ function enrich(data,view,scene,r,role,opts){
   if(s.健康<100||s.精力<100||s.睡眠债||(s.压力&&s.压力!=='暂无明显压力')||
     (s.意志&&s.意志!=='正常')||keys(s.特殊状态).length)
     cue('身心','留意身心状态对动作、反应和注意力的影响。','结合原有负担、活动强度与休息时长，估量消耗和恢复。');
-  if(previous&&changed(p.学业?.成绩,previous.玩家.学业?.成绩))
+  if(previous&&derived(view).科目.some(k=>Number.isFinite(previous.玩家.学业?.成绩?.[k])&&
+    Number.isFinite(p.学业?.成绩?.[k])&&p.学业.成绩[k]!==previous.玩家.学业.成绩[k]))
     cue('学业','成绩起伏会怎样影响身边人的期待和待遇？','区分临场发挥与长期水平，留意评价和机会的变化。');
   if(previous&&['现金','一卡通','物品'].some(k=>changed(p[k],previous.玩家[k])))
     cue('财物','随身的钱物能派上什么用场？','按实际收支、转交和消耗核对财物去向。');
@@ -2146,7 +2147,8 @@ function derived(data) {
   const s = data.玩家.学业 || {};
   const subjects = ['语文','数学','英语',...(s.文科生?['政治','历史','地理']:[]),...(s.理科生?['物理','化学','生物']:[])];
   const day=data.世界.日期;
-  return {科目:subjects,总分:subjects.reduce((total,k) => total+(Number(s.成绩?.[k]) || 0),0),
+  const marks=subjects.map(k=>s.成绩?.[k]);
+  return {科目:subjects,总分:marks.every(Number.isFinite)?marks.reduce((total,n)=>total+n,0):null,
     满分:450+(subjects.length-3)*100,星期:day?'日一二三四五六'[new Date(day+'T00:00:00Z').getUTCDay()]:'',
     到期事件:scheduled(data.剧情.进行中事件,data.世界).due};
 }
