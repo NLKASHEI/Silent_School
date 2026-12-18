@@ -1,8 +1,8 @@
-// 高中小助手 1.1.0 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.1 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -22,7 +22,7 @@ const valid = d => isMap(d?.玩家) && isMap(d.世界) && isMap(d.人物) && isM
   && isMap(d.剧情.进行中事件);
 const defaults = Object.freeze({
   人物: 6, 事件: 5, 旧事: 3, 势力: 4, 传闻: 3, 素材: 3,
-  常驻人物: 16, 常驻旧事: 8, 提示字符: 4600, 冷存: true, 截断: true, 姓氏地域: '',
+  常驻人物: 16, 常驻旧事: 3, 提示字符: 4600, 冷存: true, 截断: true, 姓氏地域: '',
 });
 function options(input = {}) {
   const result = { ...defaults };
@@ -2139,13 +2139,18 @@ function guardCommands(commands,full,turn,toPath,prior = [],details=[],priorDeta
     if(!isMap(row))return typeof row!=='string'||row===record;
     return keys(row).every(key=>own(record,key)&&shown(row[key],record[key],[]));
   }
-  function blocked(parts,op) {
+  function blocked(parts,op,command) {
     if (!parts.length || parts.some(k => k.startsWith('$') || ['constructor','prototype','__proto__'].includes(k))) return 'reserved';
     if (parts[0] === '人物生成') return 'retired';
     if (parts[0]==='剧情' && parts[1]==='候选事件' && parts.length===2)
       return op==='replace'?null:'pool';
     if (!turn) return;
     const [k,id,sub] = parts;
+    // delta 在本楼完整快照上结算。无需模型知道旧分，仍通过去重和 ZOD 校验。
+    if(command?.type==='add' && command.args.length===2 && k==='人物' && own(full.人物,id) &&
+      parts.length===5 && sub==='关系' && parts[3]==='玩家' && parts[4]==='好感' &&
+      Number.isFinite(full.人物[id]?.关系?.玩家?.好感) &&
+      String(command.args[1]).trim()!=='' && Number.isFinite(Number(command.args[1])))return;
     const read=turn.settlement;
     if(read && ['人物','势力'].includes(k) && own(read[k],id) && own(full[k],id)) {
       const identityUpdate=k==='人物' && op==='put' && parts.length===3 && ['称呼','姓名','身份','状态'].includes(sub);
@@ -2186,7 +2191,7 @@ function guardCommands(commands,full,turn,toPath,prior = [],details=[],priorDeta
       continue;
     }
     const dest=c.type==='move'?path(a[1]):null;
-    const why=blocked(parts,c.type==='delete'?'remove':c.type==='set' && parts.length===2?'replace':'put')||
+    const why=blocked(parts,c.type==='delete'?'remove':c.type==='set' && parts.length===2?'replace':'put',c)||
       (overwritesRelation(parts,c)?'existing':null);
     const destWhy=!why&&dest&&blocked(dest,'move');
     if(why||destWhy){
@@ -2258,9 +2263,9 @@ function blockLabel(item,before){
   const names=parts.map(k=>before.人物?.[k]?.姓名||before.人物?.[k]?.称呼||k);
   const label=(parts[0]==='人物'&&parts.length>1?names.slice(1):names).join(' · ');
   const reasons={
-    partial:'本轮只提供了部分资料，保留未展示的内容。',hidden:'本轮未提供该档案，保留原记录。',
+    partial:'仅展示了部分资料，未改动其余字段。',hidden:'未载入此档案，沿用原值。',
     existing:'已有对玩家的关系，重复建档会覆盖旧值。请逐项更新。',
-    prior:'沿用原楼的拦截结果，保留原记录。',pool:'候选池需要整组替换。',
+    prior:'本楼保留了原值。',pool:'候选池需要整组替换。',
     closed:'事件已经结案。',used:'该编号已用于正式事件。',whole:'更新须指定具体档案。',
     reserved:'该路径受保护。',retired:'该字段已停用。',args:'指令缺少参数。'
   };
@@ -2342,9 +2347,10 @@ function attachReceipts(host,context,same,extra,streaming){
       }catch{return true}
     })){check.broken=true;check.rejected=true}
   }
+  const preserved=item=>['hidden','partial','existing','prior'].includes(item?.[0]);
   function verify(vars,row,index=context().chat.length-1){
     const check=checks.get(vars),key=signature(row);
-    const denied=check?.blocks.length||0;
+    const denied=check?.blocks.filter(item=>!preserved(item)).length||0;
     const c=context(),ledger=book(c);
     if(check&&(check.chat!==c.chat||check.floor!==index||check.key!==key))return;
     const damaged=denied>0||check?.broken||!any.test(raw(row))||incomplete(raw(row));
@@ -2435,14 +2441,15 @@ function attachReceipts(host,context,same,extra,streaming){
       const body=clean(row);
       const blocks=mark?.blocks?.length?mark.blocks:db?.draws?priorBlocks(db.draws[replayId(before,body)],body,before):[];
       if(blocks.length){
-        if(!mark?.blocks?.length)note('本楼有 '+blocks.length+' 条更新被拦截。');
+        const count=blocks.filter(item=>!preserved(item)).length;
+        if(count&&!mark?.blocks?.length)note('本楼有 '+count+' 条更新被拦截。');
         for(const item of blocks){
           if(!Array.isArray(item))continue;
           const [name,reason]=blockLabel(item,before);
           const line=doc.createElement('div'),title=doc.createElement('strong'),detail=doc.createElement('span');
           line.className='hs-blocked';title.textContent=name;detail.textContent=reason;
           line.style.cssText='padding:.38em 0;border-bottom:1px dotted #8886;line-height:1.55';
-          title.style.cssText='display:block;color:var(--hs-note-red,#b04a3b);font-size:.96em';
+          title.style.cssText='display:block;font-size:.96em;'+(preserved(item)?'opacity:.8':'color:var(--hs-note-red,#b04a3b)');
           detail.style.cssText='font-size:.94em;opacity:.82';
           line.append(title,detail);area.append(line);
         }
@@ -3422,12 +3429,22 @@ function handbookPages(doc,art) {
     }
     function events(kind,title){
       const group=el('article',null,'notice');group.append(el('h3',title));
-      for(const [id,event] of rows(data.剧情?.[kind])){
+      const history=kind==='历史事件';
+      const list=rows(data.剧情?.[kind]).filter(([,event])=>event.知情?.玩家);
+      if(history)list.reverse();
+      const older=history&&list.length>3?el('details',null,'older-events'):null;
+      if(older){
+        const summary=el('summary','更早的旧事（'+(list.length-3)+'）');
+        summary.style.cssText='cursor:pointer;opacity:.78;padding:.4em 0;font-size:.95em';
+        older.append(summary);
+      }
+      for(const [i,[id,event]] of list.entries()){
         const notice=readable(event.知情?.玩家);
         if(!notice)continue;
         const note=el('p',notice,'event-row');
-        note.append(removeButton(kind,id,notice.slice(0,32)));group.append(note);
+        note.append(removeButton(kind,id,notice.slice(0,32)));(older&&i>=3?older:group).append(note);
       }
+      if(older)group.append(older);
       if(group.childElementCount>1)target.append(group);
     }
     events('进行中事件','已知近况');
