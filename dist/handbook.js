@@ -1,8 +1,8 @@
-// 高中小助手 1.1.3 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+// 高中小助手 1.1.4 | 逻辑源码。打包时内联在校手册，无额外模型调用。
 (() => {
 'use strict';
 
-const VERSION = '1.1.3';
+const VERSION = '1.1.4';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1993,6 +1993,15 @@ function briefRelations(data,view) {
   return cost;
 }
 
+// 只决定本轮是否提醒。所有切口一起交给正文，剧情选择不依赖脚本判断。
+const conflictPrompt='结合眼下的场合、人物关系、私心和未了旧事，选一处最自然的矛盾主动推进。可从争名额、偏袒、推责、排挤、逼人站队或感情纠葛切入。比如女玩家被人惦记、私下意淫、纠缠或造谣，男玩家被找茬、拿来立威，已有恋情或暧昧时被挖墙脚。也可另选切口，恶意有时只源于无聊、偏见或从众。让人物先行动，玩家的回应留给本人。';
+function promptConflict(chat,end,chatId){
+  let round=0;
+  for(let i=1;i<end;i++)if(chat[i]&&!chat[i].is_user&&!chat[i].is_system)round++;
+  // 每五轮选中间的一轮，避免相邻两批连发；重抽、刷新保持一致。
+  const batch=Math.floor(round/5);
+  return round%5===1+parseInt(hash([chatId,batch]).slice(-6),36)%3;
+}
 function selectView(data,scene,turn,role,opts) {
   const plot = role === '正文', extra = role === '更新';
   const r = rank(data,scene,opts,role);
@@ -2078,7 +2087,7 @@ function selectView(data,scene,turn,role,opts) {
       (labels.length?'仅见归属、未建势力：'+compact(labels):''));
   }
   if (due.length) lines.push('已到期 '+due.join('、')+'，结合实际进展判断结果。');
-  if (!extra) lines.push('知情按人区分，传闻未必属实。可平静度过，也可自由发展。');
+  if (!extra) lines.push('知情按人区分，传闻未必属实。重复听课、刷题可略写，时间可跳至下一幕。');
   if (!extra && turn?.roster) lines.push(turn.roster);
   if (!extra && keys(view.剧情.候选事件).length)
     lines.push('剧情.候选事件供后续取材，按当前情境自由选用、改写或搁置。');
@@ -2087,6 +2096,7 @@ function selectView(data,scene,turn,role,opts) {
   const bell=bellReminder(data.世界,extra);
   if(bell)lines.push(bell);
   lines.push(...linked.notes);
+  if(!extra&&scene.promptConflict)lines.push(conflictPrompt);
   const noteTag = extra ? '高中更新提示' : '高中提示';
   const output = '<status_current_variable>\n'+compact(view)+'\n</status_current_variable>\n<'+noteTag+'>\n'
     +lines.join('\n')+'\n</'+noteTag+'>';
@@ -2829,6 +2839,7 @@ function install(host,context,api) {
       const full=openArchive(base.data,repository(c.chatMetadata));
       const body=(update || generation==='continue') ? c.chat.at(-1)?.mes : '';
       const scene={...sceneAt(c.chat,end,base,body),...settlementTrail(c.chat,base,repository(c.chatMetadata),full)};
+      if(!update)scene.promptConflict=promptConflict(c.chat,end,keyFor(c));
       const reuse=current && current.key===key && current.chat===c.chat && current.epoch===changes;
       if (!reuse) {
         const continuing=continuation && continuation.chat===c.chat && continuation.index===end &&
