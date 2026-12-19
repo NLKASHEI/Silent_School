@@ -1,10 +1,10 @@
-// 高中小助手 1.2.1 | 逻辑源码。打包时内联在校手册，无额外模型调用。
-export const version='1.2.1';
+// 高中小助手 1.2.2 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+export const version='1.2.2';
 export function activate(release){
 return ((release) => {
 'use strict';
 
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -395,6 +395,10 @@ async function fetchModels(host,em,profile){
   if(!choices.length)throw Error('接口没有返回可用模型，请手填模型名。');
   return choices;
 }
+function requestLengthOK(value){
+  const n=typeof value==='string'?Number(value):value;
+  return Number.isFinite(n)&&n>=50;
+}
 function adaptModel(em,model){
   const gemini=/gemini/i.test(model),ds=!gemini&&/deepseek/i.test(model);
   Object.assign(em,{
@@ -403,7 +407,7 @@ function adaptModel(em,model){
     请求方式:'依次请求，失败后重试',请求次数:1,启用自动请求:true,最大回复token数:65535,
     温度:1,频率惩罚:0,存在惩罚:0,top_p:ds ? 0.95 : 1,top_k:0,
   });
-  if(typeof em.触发标签==='string')em.最小请求字数=50;
+  if(typeof em.触发标签==='string'&&!requestLengthOK(em.最小请求字数))em.最小请求字数=50;
 }
 function optimal(old,mode,profile = {},mainModel='') {
   if (!isMap(old)) throw Error('未读取到 MVU 设置');
@@ -477,7 +481,7 @@ function sameMode(a,b) {
   const em=b.额外模型解析配置;
   const fields=['模型来源','请求方式','请求次数','启用自动请求','应答格式','随机头部','top_p','最大回复token数',
     '温度','频率惩罚','存在惩罚','top_k','破限方案','关闭thinking','兼容假流式'];
-  if(typeof em.触发标签==='string')fields.push('最小请求字数');
+  if(typeof em.触发标签==='string'&&!requestLengthOK(a.额外模型解析配置?.最小请求字数))return false;
   if(em.破限方案==='使用其他预设')fields.push('其他预设名称');
   if(em.模型来源==='自定义')fields.push('模型名称','api地址','密钥','当前api方案');
   return matches('额外模型解析配置',fields);
@@ -664,7 +668,7 @@ function inspectSetup(host,context,store){
       const em=cfg.额外模型解析配置||{};
       if(!em.启用自动请求)mvu.push('额外模型自动请求未开启');
       if(em.破限方案==='使用其他预设'&&!em.其他预设名称?.trim())mvu.push('未选择额外模型预设');
-      if(typeof em.触发标签==='string'&&em.最小请求字数!==50)mvu.push('最小请求字数建议设为 50');
+      if(typeof em.触发标签==='string'&&!requestLengthOK(em.最小请求字数))mvu.push('最小请求字数建议至少设为 50');
       if(em.模型来源!=='与插头相同'){
         try{apiUrl(em.api地址)}catch{mvu.push('额外模型 API 地址无效')}
         if(!em.模型名称?.trim())mvu.push('未填写额外模型名');
