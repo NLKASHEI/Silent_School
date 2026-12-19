@@ -1,10 +1,10 @@
-// 高中小助手 1.1.9 | 逻辑源码。打包时内联在校手册，无额外模型调用。
-export const version='1.1.9';
+// 高中小助手 1.2.0 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+export const version='1.2.0';
 export function activate(release){
 return ((release) => {
 'use strict';
 
-const VERSION = '1.1.9';
+const VERSION = '1.2.0';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -1511,43 +1511,56 @@ function scheduled(rows,world) {
   return {due,soon};
 }
 // 对照本卡《作息与休假》。按楼层时刻取相邻铃点，特殊安排交由模型结合校历与正文处理。
-const schoolBells=[
-  ['05:30','起床、洗漱、整理内务'],['05:45','集合跑操'],['06:15','广播体操'],['06:25','回班'],
+// 第三列为状态栏短名。正文、额外模型和手册共用同一份作息。
+const morningBells=[
+  ['05:30','起床、洗漱、整理内务','洗漱'],['05:45','集合跑操'],['06:15','广播体操'],['06:25','回班'],
   ['06:30','早读'],['07:30','早餐'],['08:00','第一节课'],['08:40','课间'],['08:50','第二节课'],
-  ['09:30','课间'],['09:40','第三节课'],['10:20','课间'],['10:30','第四节课'],['11:10','课间'],
-  ['11:20','第五节课'],['12:00','午餐、回寝'],['12:30','午休'],['14:00','第六节课'],
-  ['14:40','课间'],['14:50','第七节课'],['15:30','课间'],['15:40','第八节课'],['16:20','课间'],
-  ['16:30','第九节课'],['17:10','课间'],['17:20','晚餐、自由活动'],
-  ['18:30','晚读'],['19:00','第一节晚自习'],['19:50','课间'],['20:00','第二节晚自习'],
-  ['20:50','课间'],['21:00','第三节晚自习'],['21:50','课间'],['22:00','第四节晚自习'],
-  ['23:00','回寝、洗漱、点名'],['23:30','熄灯就寝']
+  ['09:30','大课间'],['10:30','第三节课'],['11:10','课间'],['11:20','第四节课']
 ];
-function bellReminder(world,extra){
+const eveningBells=[
+  ['18:30','晚读'],['19:00','第一节晚自习','晚自习'],['19:50','课间'],['20:00','第二节晚自习','晚自习'],
+  ['20:50','课间'],['21:00','第三节晚自习','晚自习'],['21:50','课间'],['22:00','第四节晚自习','晚自习'],
+  ['23:00','回寝、洗漱、点名','回寝'],['23:30','熄灯就寝','熄灯']
+];
+const schoolBells=[...morningBells,
+  ['12:00','午餐、回寝','午餐'],['12:30','午休'],['14:00','第五节课'],
+  ['14:40','课间'],['14:50','第六节课'],['15:30','课间'],['15:40','第七节课'],['16:20','课间'],
+  ['16:30','第八节课'],['17:10','课间'],['17:20','晚餐、自由活动'],...eveningBells
+];
+const sundayBells=[...morningBells,['12:00','周假','周假·自由活动'],...eveningBells];
+function bellAt(world){
   const t=world.时间;
-  if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))return '';
+  if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))return;
   const day=world.日期?new Date(world.日期+'T00:00:00Z').getUTCDay():NaN;
-  const weekday=Number.isInteger(day)?'周'+'日一二三四五六'[day]+' ':'';
-  const last=schoolBells.length-1;
-  const night=t<schoolBells[0][0];
+  const bells=day===0?sundayBells:schoolBells,last=bells.length-1,night=t<bells[0][0];
   let i=last;
-  while(!night&&schoolBells[i][0]>t)i--;
-  const [start,name]=schoolBells[i],j=i===last?0:i+1;
+  while(!night&&bells[i][0]>t)i--;
+  const [start,name,short=name]=bells[i];
+  return {t,day,bells,last,night,i,start,name,short};
+}
+function bellReminder(world,extra){
+  const slot=bellAt(world);
+  if(!slot)return '';
+  const {t,day,bells,last,night,i,start,name}=slot,j=i===last?0:i+1;
+  const weekday=Number.isInteger(day)?'周'+'日一二三四五六'[day]+' ':'';
   const label=k=>{
-    const activity=schoolBells[k][1];
+    const activity=bells[k][1];
     if(activity==='早读'&&weekday)return (day===0?'自由科目':day%2?'语文':'英语')+activity;
     return activity;
   };
-  const next=k=>schoolBells[k][0]+' '+label(k);
-  const from=(night?'昨晚':'')+start,until=(i===last&&!night?'次日':'')+schoolBells[j][0];
+  const next=k=>bells[k][0]+' '+label(k);
+  const from=(night?'昨晚':'')+start,until=(i===last&&!night?'次日':'')+bells[j][0];
   const prev=name==='课间'?label(i-1)+'后':'';
-  const after=schoolBells[j][1]==='课间'?'，'+next(j+1):'';
+  const after=bells[j][1]==='课间'?'，'+next(j+1):'';
   let hint='';
   if(name==='早读')hint='，临近结束抽背';
+  else if(name==='大课间')hint='，校内自由活动';
+  else if(name==='周假')hint='，可离校或留校自由活动，免午休和下午课';
   else if(name==='课间')hint='，拖堂会挤占课间';
   else if(name.endsWith('晚自习'))hint='，教师可能讲课或测验';
   const lead=extra?'本轮起点':'当前';
   return lead+' '+weekday+t+'｜常规作息 '+from+'—'+until+' '+prev+label(i)+hint+
-    '，接着是'+label(j)+after+'。以校历、临时通知和实际进度为准。';
+    (name==='周假'?'，18:30前返班晚读':'，接着是'+label(j)+after)+'。以校历、临时通知和实际进度为准。';
 }
 
 // 日期供模型参考。保留候选及其明确关联的校历记录。
@@ -2338,7 +2351,7 @@ function derived(data) {
   const marks=subjects.map(k=>s.成绩?.[k]);
   return {科目:subjects,总分:marks.every(Number.isFinite)?marks.reduce((total,n)=>total+n,0):null,
     满分:450+(subjects.length-3)*100,星期:day?'日一二三四五六'[new Date(day+'T00:00:00Z').getUTCDay()]:'',
-    到期事件:scheduled(data.剧情.进行中事件,data.世界).due};
+    时段:bellAt(data.世界)?.short,到期事件:scheduled(data.剧情.进行中事件,data.世界).due};
 }
 
 
@@ -3346,18 +3359,6 @@ function handbookPages(doc,art,preferences={}) {
     return node;
   }
   function text(id,v,empty){$(id).textContent=present(v,empty)}
-  // 只显示作息表的通常时段，月假、调课等不参与事件判断。
-  const schedule=[[330,'洗漱'],[345,'集合跑操'],[375,'广播体操'],[385,'回班'],[390,'早读'],[450,'早餐'],
-    [480,'第一节课'],[520,'课间'],[530,'第二节课'],[570,'课间'],[580,'第三节课'],[620,'课间'],
-    [630,'第四节课'],[670,'课间'],[680,'第五节课'],[720,'午餐'],[750,'午休'],[840,'第六节课'],
-    [880,'课间'],[890,'第七节课'],[930,'课间'],[940,'第八节课'],[980,'课间'],[990,'第九节课'],
-    [1030,'课间'],[1040,'晚餐、自由活动'],[1110,'晚读'],[1140,'晚自习'],[1190,'课间'],
-    [1200,'晚自习'],[1250,'课间'],[1260,'晚自习'],[1310,'课间'],[1320,'晚自习'],[1380,'回寝'],[1410,'熄灯']];
-  function period(t){
-    if(!t)return '待开学';
-    const [hour,minute]=t.split(':').map(Number);
-    return schedule.filter(([start])=>start<=hour*60+minute).pop()?.[1]||'熄灯';
-  }
   // 在词边界断行。浏览器缺少中文分词或出现长串字符时仍可自然折行。
   let words;
   try{words=new Intl.Segmenter('zh-CN',{granularity:'word'})}catch{}
@@ -3378,7 +3379,7 @@ function handbookPages(doc,art,preferences={}) {
     $('date').replaceChildren(el('span',m||'--'),'月',el('span',day||'--'),'日',el('em',d.星期?'星期'+d.星期:''));
     $('time').replaceChildren(time.slice(0,2),el('span',':'),time.slice(3));
     $('time').dateTime=world.时间||'';
-    text('period',period(world.时间));
+    text('period',d.时段,'待开学');
     $('period').classList.toggle('long-period',$('period').textContent.length>6);
     doc.querySelector('.mini').textContent=time;
     $('fold').title=join(time,$('period').textContent,'轻点展开或收起，拖动方块调整位置');
@@ -4447,7 +4448,9 @@ function connectHandbook(host,frame,bridge,context,active,plannedEdit) {
     return [chat.length,row,row?.swipe_id,row?.variables?.[row?.swipe_id??0]?.stat_data,
       prev?.variables?.[prev?.swipe_id??0]?.stat_data,
       row?.variables?.[row?.swipe_id??0]?.stat_data?.世界?.时间,
-      prev?.variables?.[prev?.swipe_id??0]?.stat_data?.世界?.时间];
+      prev?.variables?.[prev?.swipe_id??0]?.stat_data?.世界?.时间,
+      row?.variables?.[row?.swipe_id??0]?.stat_data?.世界?.日期,
+      prev?.variables?.[prev?.swipe_id??0]?.stat_data?.世界?.日期];
   }
   function refresh(force=true){
     if(stopped)return;
