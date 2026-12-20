@@ -1,10 +1,10 @@
-// 高中小助手 1.2.4 | 逻辑源码。打包时内联在校手册，无额外模型调用。
-export const version='1.2.4';
+// 高中小助手 1.2.5 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+export const version='1.2.5';
 export function activate(release){
 return ((release) => {
 'use strict';
 
-const VERSION = '1.2.4';
+const VERSION = '1.2.5';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
@@ -30,7 +30,7 @@ const compact = x => JSON.stringify(x, (k,v) => k.startsWith('$') ? undefined : 
 const valid = d => isMap(d?.玩家) && isMap(d.世界) && isMap(d.人物) && isMap(d.剧情?.历史事件)
   && isMap(d.剧情.进行中事件);
 const defaults = Object.freeze({
-  人物: 6, 事件: 5, 旧事: 3, 势力: 4, 传闻: 3, 素材: 3,
+  人物: 6, 事件: 5, 势力: 4, 传闻: 3, 素材: 3,
   常驻人物: 16, 常驻旧事: 3, 提示字符: 4600, 冷存: true, 截断: true, 姓氏地域: '',
 });
 function options(input = {}) {
@@ -1599,27 +1599,6 @@ function publicEvent(data,row) {
   if (keys(row.知情).length) return own(row.知情,'玩家');
   return !row.涉及?.length || row.涉及.some(k=>visibleScope(data,k));
 }
-// 只检索已有档案。短查询可召回长伏笔，但不能由此生成新事件或获得额外知情。
-function recallQuery(input) {
-  const q=input.replace(/我们|你们|他们|这个|那个|什么|怎么|一个|时候|继续|自己|今天|昨天|一下|有没有|是不是|为什么|[呢吗吧啊呀啦了的嘛]/gu,' ');
-  const terms=new Set();
-  for (const token of q.match(/[\p{Script=Han}A-Za-z0-9]{2,}/gu)||[]) {
-    for(let i=0;i+1<token.length;i++) terms.add(token.slice(i,i+2));
-  }
-  return row=>{
-    let best=0;
-    if (!terms.size) return best;
-    for(const t of [row.摘要,row.知情?.玩家,...(row.伏笔||[])]) {
-      if(!t) continue;
-      for(let i=0;i+1<t.length;i++) {
-        if (!terms.has(t.slice(i,i+2))) continue;
-        if (i+4<=t.length && q.includes(t.slice(i,i+4))) return 4;
-        best=i+3<=t.length && q.includes(t.slice(i,i+3))?3:Math.max(2,best);
-      }
-    }
-    return best;
-  };
-}
 function rank(data,scene,opts,role='更新') {
   const {人物,世界,剧情,势力,传闻} = data;
   const plot=role==='正文';
@@ -1657,23 +1636,13 @@ function rank(data,scene,opts,role='更新') {
   const groups = new Set(ids.flatMap(id => 人物[id].所属 || []));
   const factions = byRank(势力,(k,x) => points(k)+(groups.has(k)?25:0)+(ids.includes(x.负责人)?10:0)
     +(k === data.玩家.班级?10:0),opts.势力);
-  for (const id of ids) focus.add(id);
-  for (const name of factions) focus.add(name);
-  const recallScore=recallQuery(current);
-  const past=byRank(剧情.历史事件,(id,x)=>{
-    if (plot && keys(x.知情).length && !own(x.知情,'玩家')) return 0;
-    if (plot && !publicEvent(data,x) && !linked(x)) return 0;
-    const known=plot && keys(x.知情).length ? {知情:{玩家:x.知情.玩家}} : x;
-    const recall=recallScore(known);
-    return cue(id,known)+(linked(x) && known.伏笔?.length?8:0)+recall*36;
-  },opts.旧事);
   const rumors = byRank(传闻,(id,x) => {
     if (plot && !visibleScope(data,x.范围) && !hit(text,x.内容)) return 0;
     const elapsed=day && x.时间 ? Math.max(0,day-Math.floor(Date.parse(x.时间)/86400000)) : 0;
     return points(id)+points(x.范围)+points(x.来源)+(ids.some(k => hit(x.内容,人物[k]?.姓名))?35:0)
       +(x.热度>0?x.热度/100/(1+elapsed/7):0);
   },opts.传闻);
-  return {ids,direct,events,past,factions,rumors,due,soon,candidates,calendar};
+  return {ids,direct,events,factions,rumors,due,soon,candidates,calendar};
 }
 // 仅在明确期限之后淘汰短期机会，正式事件的结局交给模型。校历关联本身不等于期限。
 function currentPool(plot,world) {
@@ -1832,8 +1801,7 @@ function rotationOrder(data,db,parent) {
   const seen=new Map();
   let link=parent??data[ROTATION], depth=0;
   const visited=new Set();
-  const windowSize=32+2*(keys(data.人物).length+keys(data.势力).length+keys(data.剧情.进行中事件).length+keys(data.传闻).length+
-    Object.values(data.剧情.历史事件).filter(row=>row.伏笔?.length).length);
+  const windowSize=32+2*(keys(data.人物).length+keys(data.势力).length+keys(data.剧情.进行中事件).length+keys(data.传闻).length);
   while(link && !visited.has(link) && depth<windowSize){
     const entry=db?.draws?.[link]?.cycle;
     if(!entry||!Array.isArray(entry.ids))break;
@@ -1852,7 +1820,7 @@ function enrich(data,view,scene,r,role,opts){
   const wide=minutes>=1440;
   const limit=Math.min(plot?300:800,Math.floor(opts.提示字符/4));
   let room=limit;
-  const notes=[], ids=[], actors=[], groups=[], clues=[], pairs=[];
+  const notes=[], ids=[], actors=[], groups=[], pairs=[];
   const note=(s,reserve=0)=>{
     if(!s||s.length+1>room-reserve)return false;
     notes.push(s);room-=s.length+1;return true;
@@ -1943,13 +1911,6 @@ function enrich(data,view,scene,r,role,opts){
       if(!supply(view.势力,k,data.势力[k],['性质','负责人','现状','目标','特殊变量','影响力','关系','上级'],120))continue;
       groups.push(k);ids.push('势'+k);break;
     }
-    const history=data.剧情.历史事件;
-    const archives=order('事',opts.旧事?keys(history).filter(k=>history[k].伏笔?.length&&!own(view.剧情.历史事件,k)):[],
-      k=>history[k].涉及?.some(id=>actors.includes(id)||relatedGroups.has(id)||groups.includes(id))?2:0);
-    for(const id of archives){
-      if(!supply(view.剧情.历史事件,id,history[id],['伏笔','涉及','摘要','知情'],152,['伏笔']))continue;
-      clues.push(id); ids.push('事'+id);break;
-    }
     // 保留实际关系的方向。可从对方档案找到单向关系，不推断反向好感。
     if(opts.人物)for(const id of [...actors,...current]){
       const edges=[];
@@ -1975,7 +1936,7 @@ function enrich(data,view,scene,r,role,opts){
     }
     room+=reserve;
     const focus=[actors.length&&'人物 '+actors.join('、'),pairs.length&&'关系 '+pairs[0],
-      groups.length&&'势力 '+compact(groups),clues.length&&'旧事 '+clues[0]].filter(Boolean);
+      groups.length&&'势力 '+compact(groups)].filter(Boolean);
     if(focus.length&&!note('幕后参考（'+focus.join('，')+'）。各人知道什么、想做什么、本轮来得及做什么？只结算实际变化。'))
       note('幕后推演以各人所知和可用时间为准。');
   }else{
@@ -1999,7 +1960,7 @@ function enrich(data,view,scene,r,role,opts){
     }
     if(changes.length)note(prefix+changes.join('，'));
   }
-  return {notes,ids,report:{跨度分钟:minutes,幕后人物:actors,关系:pairs,势力:groups,伏笔:clues,字符:limit-room}};
+  return {notes,ids,report:{跨度分钟:minutes,幕后人物:actors,关系:pairs,势力:groups,字符:limit-room}};
 }
 
 // 只给已入选的简档补对玩家的关系，不展开全校索引、私人记忆或其他人的关系。
@@ -2094,7 +2055,8 @@ function selectView(data,scene,turn,role,opts) {
   const world = data.世界, calendar = world.校历 || {};
   const view = {
     世界:{...world,校历:pick(calendar,r.calendar.dates)},玩家:data.玩家,人物:{},
-    势力:{},剧情:{候选事件:r.candidates,进行中事件:{},历史事件:{}},传闻:{},
+    // 历史仅用于手册查阅、存档和校验编号，不进入任何模型的变量列表。
+    势力:{},剧情:{候选事件:r.candidates,进行中事件:{}},传闻:{},
   };
   if(sex==='男'&&own(data.玩家.状态,'生理期')){
     view.玩家={...data.玩家,状态:{...data.玩家.状态}};
@@ -2127,7 +2089,7 @@ function selectView(data,scene,turn,role,opts) {
     }
     return row;
   }
-  // 给当前事项留位，避免长物品栏、人物档或积压的旧事挤走全部近期进展。
+  // 给当前事项留位，避免长物品栏或人物档挤走全部近期进展。
   const head=r.events.find(k=>!plan?.eventIds.includes(k));
   if(head&&!r.due.includes(head)&&!r.soon.includes(head)){
     const x=event(data.剧情.进行中事件[head]);
@@ -2171,10 +2133,6 @@ function selectView(data,scene,turn,role,opts) {
       add(view.人物,id,brief,true);
     }
     if (own(data.势力,id) && !r.factions.includes(id)) add(view.势力,id,pick(data.势力[id],['性质','上级']),true);
-  }
-  for (const id of r.past) {
-    const x = event(data.剧情.历史事件[id]);
-    if (x) add(view.剧情.历史事件,id,x);
   }
   for (const k of r.factions) {
     if (!add(view.势力,k,data.势力[k]) && refs.has(k))
@@ -2332,7 +2290,7 @@ function archiveStaleEvents(data,previous,beforeDay){
       clock[id]=(old&&(data[EVENT_CLOCK]?.[id]||beforeDay))||world.日期;
       since=dayNumber(clock[id]);
     }
-    if(!Number.isFinite(since)||now-since<14||deadline(row)>stamp(world)||own(history,id)||!row.进展)continue;
+    if(!Number.isFinite(since)||now-since<=7||deadline(row)>stamp(world)||own(history,id)||!row.进展)continue;
     // 与同号 move 的历史结构一致。只留最后已知事实，不推断结局。
     const saved={摘要:[time,row.名称,row.进展].filter(Boolean).join(' ')};
     for(const k of ['涉及','伏笔','知情'])if(keys(row[k]).length)saved[k]=copy(row[k]);
@@ -2444,8 +2402,6 @@ function guardCommands(commands,full,turn,toPath,prior = [],details=[],priorDeta
       const identityUpdate=k==='人物' && op==='put' && parts.length===3 && ['称呼','姓名','身份','状态'].includes(sub);
       if(!identityUpdate&&!shown(full[k][id],read[k][id],parts.slice(2)))return 'partial';
     }
-    if(read && k==='剧情' && id==='历史事件' && own(read.剧情.历史事件,sub) &&
-      !shown(full.剧情.历史事件[sub],read.剧情.历史事件[sub],parts.slice(3)))return 'partial';
     if (own(maps,k)) {
       if (!id) return 'whole';
       if (own(maps[k],id) && !turn.exposed[k].has(id)) {
@@ -3083,7 +3039,7 @@ function install(host,context,api) {
       current.focus=[...new Set([...result.focus,...current.focus])];
       const addition=campusPrompt();
       info.最近注入={模式:role,联动:result.linked.report,字符:result.output.length+addition.length,人物:result.focus,到期:result.due,
-        候选事件:keys(result.view.剧情.候选事件),临近:scheduled(result.view.剧情.进行中事件,full.世界).soon,旧事:keys(result.view.剧情.历史事件),超出软预算:result.overBudget};
+        候选事件:keys(result.view.剧情.候选事件),临近:scheduled(result.view.剧情.进行中事件,full.世界).soon,旧事:[],超出软预算:result.overBudget};
       return result.output+addition;
     } catch {
       warn('读取快照失败，请检查当前聊天的冷档和变量结构');
