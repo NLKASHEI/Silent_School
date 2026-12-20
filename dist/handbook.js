@@ -1,16 +1,17 @@
-// 高中小助手 1.2.3 | 逻辑源码。打包时内联在校手册，无额外模型调用。
-export const version='1.2.3';
+// 高中小助手 1.2.4 | 逻辑源码。打包时内联在校手册，无额外模型调用。
+export const version='1.2.4';
 export function activate(release){
 return ((release) => {
 'use strict';
 
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 const CAMPUS='highSchoolCampusV1';
 const EXTRA = '额外模型解析', SINGLE = '随AI输出';
 const COLD = '$高中冷档', BANK = 'highSchoolArchiveV1';
 const NAME_REF='$高中点名表';
 const ROTATION='$高中轮值';
 const RUMOR_CLOCK='$高中传闻计时';
+const EVENT_CLOCK='$高中事件计时';
 const STAGES=['萌芽','发展','激化','爆发','收束'];
 function playerSex(p){
   const s=String(p?.性别||'').trim().toLowerCase();
@@ -1646,7 +1647,7 @@ function rank(data,scene,opts,role='更新') {
     if (!accessible(x) || urgent.has(id)) return 0;
     // 有期限的未完事项优先，同分时用游戏日期轮换后台事项。
     const tie=role==='更新' && day ? parseInt(hash([id,day]).slice(-5),36)/60466176 : 0;
-    const age=day-dayNumber(x.时间);
+    const age=day-eventDay(data,id,x);
     const fresh=age===0?12:age===1?6:0;
     return cue(id,x)+(x.涉及?.includes('玩家')?8:0)+(x.期限?4:0)+fresh+1+tie;
   },opts.事件)];
@@ -2048,7 +2049,7 @@ function promptConflict(chat,end,chatId){
 function reviews(data,scene,opts,r){
   const running=data.剧情.进行中事件,rumors=data.传闻||{},now=dayNumber(data.世界.日期);
   const order=rotationOrder(data,scene.db,scene.parent);
-  const age=id=>now-dayNumber(running[id].时间);
+  const age=id=>now-eventDay(data,id,running[id]);
   const due=new Set([...r.due,...r.soon]);
   const events=keys(running),news=keys(rumors);
   const eventIds=order('审',events.filter(k=>!due.has(k)&&(age(k)>=3||events.length>8)),
@@ -2227,11 +2228,11 @@ function selectView(data,scene,turn,role,opts) {
 // 6. 回放与写入保护。
 const cleanResponse = msg => String(msg || '').replace(/<StatusPlaceHolderImpl\s*\/>/gi,'').trim();
 function identity(d) {
-  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD,NAME_REF,ROTATION,RUMOR_CLOCK]));
+  return hash(pick(d,['世界','玩家','人物','人物生成','势力','剧情','传闻',COLD,NAME_REF,ROTATION,RUMOR_CLOCK,EVENT_CLOCK]));
 }
 // 冷热迁移、回放时排列顺序可能改变；应按上轮真实内容匹配回执。
 function replayId(full,body) {
-  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻',NAME_REF,ROTATION,RUMOR_CLOCK]);
+  const state=pick(full,['世界','玩家','人物','人物生成','势力','剧情','传闻',NAME_REF,ROTATION,RUMOR_CLOCK,EVENT_CLOCK]);
   // 空集合与升级前的旧档使用同一回放记录。
   if (!keys(state.剧情.候选事件).length) {
     state.剧情={...state.剧情};
@@ -2303,6 +2304,45 @@ function dayNumber(value){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return NaN;
   const ms=Date.parse(date+'T00:00:00Z');
   return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===date?ms/86400000:NaN;
+}
+function eventDay(data,id,row){
+  const day=dayNumber(row.时间);
+  return Number.isFinite(day)?day:dayNumber(data[EVENT_CLOCK]?.[id]);
+}
+// 批末以已通过 ZOD 的进展为准。仅修改时间、阶段、空白或标点不延长事件寿命。
+const progressKey=value=>String(value??'').normalize('NFKC').replace(/[\s\p{P}]/gu,'');
+function archiveStaleEvents(data,previous,beforeDay){
+  const world=data.世界,now=dayNumber(world.日期);
+  if(!Number.isFinite(now))return;
+  const running={...data.剧情.进行中事件},history={...data.剧情.历史事件},clock={};
+  for(const [id,row] of entries(running)){
+    const old=previous[id];
+    const changed=old&&progressKey(row.进展)!==progressKey(old.进展);
+    let time=row.时间;
+    if(old&&!changed)time=old.时间;
+    if(changed&&(time===old.时间||!Number.isFinite(dayNumber(time))||dayNumber(time)<dayNumber(old.时间)))
+      time=stamp(world).trim();
+    if(time!==row.时间){
+      running[id]={...row,时间:time};
+      if(time===undefined)delete running[id].时间;
+    }
+    let since=dayNumber(time);
+    if(!Number.isFinite(since)){
+      // 无绝对日期的老档从首次观察到的楼层开始计时，保留原来的相对时间描述。
+      clock[id]=(old&&(data[EVENT_CLOCK]?.[id]||beforeDay))||world.日期;
+      since=dayNumber(clock[id]);
+    }
+    if(!Number.isFinite(since)||now-since<14||deadline(row)>stamp(world)||own(history,id)||!row.进展)continue;
+    // 与同号 move 的历史结构一致。只留最后已知事实，不推断结局。
+    const saved={摘要:[time,row.名称,row.进展].filter(Boolean).join(' ')};
+    for(const k of ['涉及','伏笔','知情'])if(keys(row[k]).length)saved[k]=copy(row[k]);
+    history[id]=saved;
+    delete running[id];
+    delete clock[id];
+  }
+  data.剧情={...data.剧情,进行中事件:running,历史事件:history};
+  if(keys(clock).length)data[EVENT_CLOCK]=clock;
+  else delete data[EVENT_CLOCK];
 }
 function rumorIdle(data,id){
   const row=data.传闻?.[id];
@@ -3078,7 +3118,8 @@ function install(host,context,api) {
     const denied=guardCommands(commands,full,memo?.denied?null:turn,api.toPath,memo?.denied ?? turn?.denied,blocks,memo?.blocks);
     if(live) info.本轮拦截=denied.length;
     working.set(variables,{meta:c.chatMetadata,chat:c.chat,chatId:keyFor(c),epoch:changes,swipe:last?.swipe_id ?? 0,
-      rumors:copy(full.传闻),beforeDay:full.世界.日期,turn,reply,body,live,denied,blocks,focus:memo?.focus || turn?.focus || [],db});
+      running:copy(full.剧情.进行中事件),rumors:copy(full.传闻),beforeDay:full.世界.日期,
+      turn,reply,body,live,denied,blocks,focus:memo?.focus || turn?.focus || [],db});
   }
   function after(variables) {
     const work=working.get(variables);
@@ -3091,6 +3132,7 @@ function install(host,context,api) {
     const live=matching && work.live && cleanResponse(latest?.mes)===work.body;
     const full=variables.stat_data;
     if (!matching) return;
+    archiveStaleEvents(full,work.running,work.beforeDay);
     dateRumors(full,work.rumors,work.beforeDay);
     full.剧情={...full.剧情,候选事件:currentPool(full.剧情,full.世界)};
     try {
